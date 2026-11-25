@@ -164,6 +164,113 @@ static void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
 #endif
 }
 
+/* ===========================================================================
+ * Test that gzsetparams() rejects invalid compression parameters
+ */
+static void test_gzio_setparams(const char *fname) {
+#ifdef NO_GZCOMPRESS
+    (void)fname;
+    fprintf(stderr, "NO_GZCOMPRESS -- gz* functions cannot compress\n");
+#else
+    int len = (int)strlen(hello);
+    gzFile file;
+
+    file = gzopen(fname, "wb");
+    if (file == NULL) {
+        fprintf(stderr, "gzopen error\n");
+        exit(1);
+    }
+    if (gzsetparams(file, 10, Z_DEFAULT_STRATEGY) != Z_STREAM_ERROR) {
+        fprintf(stderr, "gzsetparams accepted level 10\n");
+        exit(1);
+    }
+    if (gzsetparams(file, Z_DEFAULT_COMPRESSION, 99) != Z_STREAM_ERROR) {
+        fprintf(stderr, "gzsetparams accepted strategy 99\n");
+        exit(1);
+    }
+    if (gzsetparams(file, 9, Z_FIXED) != Z_OK) {
+        fprintf(stderr, "gzsetparams rejected valid parameters\n");
+        exit(1);
+    }
+    if (gzwrite(file, hello, (unsigned)len) != len) {
+        fprintf(stderr, "gzwrite err after gzsetparams\n");
+        exit(1);
+    }
+    if (gzclose(file) != Z_OK) {
+        fprintf(stderr, "gzclose err after gzsetparams\n");
+        exit(1);
+    }
+
+    /* changing the level after a large write must flush pending output */
+    {
+        unsigned char *buf = malloc(1U << 17);
+        unsigned char *back = malloc(2 * (1U << 17));
+        unsigned size;
+
+        if (buf == NULL || back == NULL) {
+            fprintf(stderr, "out of memory\n");
+            exit(1);
+        }
+        {
+            unsigned seed = 1;
+
+            for (size = 0; size < (1U << 17); size++) {
+                seed = seed * 1103515245U + 12345U;
+                buf[size] = (unsigned char)(seed >> 16);
+            }
+        }
+
+        /* Sizes at which the pending deflate window used to leave too
+           little room in the output buffer for deflateParams(). */
+        for (size = 16384; size <= 16416; size++) {
+            unsigned got = 0;
+
+            file = gzopen(fname, "wb");
+            if (file == NULL) {
+                fprintf(stderr, "gzopen error\n");
+                exit(1);
+            }
+            if (gzwrite(file, buf, size) != (int)size) {
+                fprintf(stderr, "gzwrite err before gzsetparams\n");
+                exit(1);
+            }
+            if (gzsetparams(file, 0, Z_DEFAULT_STRATEGY) != Z_OK) {
+                fprintf(stderr, "gzsetparams failed after a large write\n");
+                exit(1);
+            }
+            if (gzwrite(file, buf, size) != (int)size ||
+                    gzclose(file) != Z_OK) {
+                fprintf(stderr, "gzwrite err after gzsetparams\n");
+                exit(1);
+            }
+
+            file = gzopen(fname, "rb");
+            if (file == NULL) {
+                fprintf(stderr, "gzopen error\n");
+                exit(1);
+            }
+            while (got < 2 * size) {
+                int n = gzread(file, back + got, 2 * size - got);
+                if (n <= 0) {
+                    fprintf(stderr, "gzread err after gzsetparams\n");
+                    exit(1);
+                }
+                got += (unsigned)n;
+            }
+            if (gzclose(file) != Z_OK ||
+                    memcmp(back, buf, size) != 0 ||
+                    memcmp(back + size, buf, size) != 0) {
+                fprintf(stderr, "data mismatch after gzsetparams\n");
+                exit(1);
+            }
+        }
+        free(buf);
+        free(back);
+    }
+    printf("gzsetparams() with invalid parameters: rejected\n");
+#endif
+}
+
 #endif /* Z_SOLO */
 
 /* ===========================================================================
@@ -530,6 +637,8 @@ int main(int argc, char *argv[]) {
 
     test_gzio((argc > 1 ? argv[1] : TESTFILE),
               uncompr, uncomprLen);
+
+    test_gzio_setparams((argc > 1 ? argv[1] : TESTFILE));
 #endif
 
     test_deflate(compr, comprLen);
