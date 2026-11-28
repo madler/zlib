@@ -915,36 +915,53 @@ local int arm_ask(int want) {
 }
 
 /*
-  If lock-free C11 atomics are available, arm_probe() is only called once and
-  the answer is cached. If not, then arm_probe() is called for every crc32()
-  call above a data-length threshold (Z_ARMCRC32_PROBE_LEN).
+  If lock-free C11 atomics or the lock-free __atomic builtins of gcc and clang
+  are available, or we're using MSVC, which guarantees that aligned 32-bit
+  loads and stores are atomic, arm_probe() is only called once and the answer
+  is cached. If not, then arm_probe() is called for every crc32() call above a
+  data-length threshold (Z_ARMCRC32_PROBE_LEN).
  */
-#if !defined(Z_ARMCRC32_NOCACHE) && defined(__STDC__) && \
-    defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && \
-    !defined(__STDC_NO_ATOMICS__)
-#  include <stdatomic.h>
-#  if ATOMIC_INT_LOCK_FREE == 2
+#ifndef Z_ARMCRC32_NOCACHE
+#  if defined(__STDC__) && defined(__STDC_VERSION__) && \
+      __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#    include <stdatomic.h>
+#    if ATOMIC_INT_LOCK_FREE == 2
+#      define ARMCRC32_CACHE
+local atomic_int arm_known;
+#      define ARM_KNOWN_GET() \
+    atomic_load_explicit(&arm_known, memory_order_relaxed)
+#      define ARM_KNOWN_SET(v) \
+    atomic_store_explicit(&arm_known, v, memory_order_relaxed)
+#    endif
+#  elif (defined(__GNUC__) || defined(__clang__)) && \
+        defined(__GCC_ATOMIC_INT_LOCK_FREE) && __GCC_ATOMIC_INT_LOCK_FREE == 2
 #    define ARMCRC32_CACHE
+local int arm_known;
+#    define ARM_KNOWN_GET() __atomic_load_n(&arm_known, __ATOMIC_RELAXED)
+#    define ARM_KNOWN_SET(v) __atomic_store_n(&arm_known, v, __ATOMIC_RELAXED)
+#  elif defined(_MSC_VER)
+#    define ARMCRC32_CACHE
+local volatile long arm_known;  /* aligned 32-bit accesses are atomic */
+#    define ARM_KNOWN_GET() ((int)arm_known)
+#    define ARM_KNOWN_SET(v) (arm_known = (v))
 #  endif
 #endif
 
 #ifdef ARMCRC32_CACHE
-local atomic_int arm_known;
-
 /* Ask the question and cache the answer. */
 local int arm_learn(void) {
     int caps = arm_ask(ARM_HAVE_CRC32 | ARM_HAVE_PMULL) | 4;
-    atomic_store_explicit(&arm_known, caps, memory_order_relaxed);
+    ARM_KNOWN_SET(caps);
     return caps;
 }
 
-/* If there are lock-free C11 atomics, then the cache is filled by asking for
-   both of the capabilities, which is returned. Otherwise only the capabilities
-   with set bits in want are asked for. The return value has bits set for the
-   requested and available capabilities. The two bits are ARM_HAVE_CRC32 and
+/* If there are atomics, then the cache is filled by asking for both of the
+   capabilities, which is returned. Otherwise only the capabilities with set
+   bits in want are asked for. The return value has bits set for the requested
+   and available capabilities. The two bits are ARM_HAVE_CRC32 and
    ARM_HAVE_PMULL. */
-local inline int arm_caps(int want) {
-    int caps = atomic_load_explicit(&arm_known, memory_order_relaxed);
+local int arm_caps(int want) {
+    int caps = ARM_KNOWN_GET();
     (void)want;
     if (caps == 0)
         caps = arm_learn();
