@@ -491,6 +491,143 @@ static void test_dict_inflate(Byte *compr, uLong comprLen, Byte *uncompr,
 }
 
 /* ===========================================================================
+ * Fill buf[0..len-1] with pseudo-random bytes from seed. Use Melissa O'Neil's
+ * single-sequence 32-bit PCG.
+ */
+static void fill_random(unsigned char *buf, z_size_t len, unsigned long seed) {
+    seed = ((seed + 2891336453UL) * 747796405UL + 2891336453UL) & 0xffffffffUL;
+    while (len--) {
+        unsigned long was = seed;
+        seed = (seed * 747796405UL + 2891336453UL) & 0xffffffffUL;
+        *buf++ = (unsigned char)(((was >> 11) ^ was) >> ((was >> 30) + 11));
+    }
+}
+
+/* ===========================================================================
+ * Check a calculated check value against the expected one, and exit if they
+ * differ, reporting where in the test vector it failed.
+ */
+static void check_value(const char *what, uLong got, uLong want,
+                        unsigned long init, z_size_t off, z_size_t len) {
+    if (got != want) {
+        fprintf(stderr, "%s error: init %08lx offset %lu length %lu: "
+                "%08lx should be %08lx\n", what, init, (unsigned long)off,
+                (unsigned long)len, got, want);
+        exit(1);
+    }
+}
+
+/* ===========================================================================
+ * Test crc32() and crc32_z() against a bit-at-a-time CRC, for every length
+ * to 600 at every offset from 0 to 15, which covers the short-length paths
+ * and the alignment and word-at-a-time steps of every method, and around the
+ * lengths where the methods change, including the three-way batches of the
+ * ARM CRC32 instructions at multiples of three times the batch sizes, at a
+ * few offsets. Also check computing a CRC in pieces, crc32_combine(), and
+ * crc32_combine_gen() with crc32_combine_op().
+ */
+#define CRC_POLY 0xedb88320
+#define CRC_MAX ((z_size_t)1 << 20)
+static void test_crc32(void) {
+    static const unsigned long init[] = {0, 0x9abcdef0, 0xffffffff};
+    static const unsigned batch[] = {464, 976, 2000, 3920, 8016, 16208,
+                                     32592};
+    static const z_size_t big[] = {65535, 65536, 65537, 131072 + 5,
+                                   CRC_MAX - 1, CRC_MAX};
+    static const z_size_t offs[] = {0, 1, 5, 7, 8, 13};
+    unsigned char *buf;
+    z_size_t *len, n, k, i, j, off, last;
+    unsigned long reg, c;
+    int b;
+    unsigned m, d;
+    uLong a, op;
+
+    buf = (unsigned char *)malloc(CRC_MAX + 16);
+    len = (z_size_t *)malloc(1024 * sizeof(z_size_t));
+    if (buf == Z_NULL || len == Z_NULL) {
+        printf("out of memory\n");
+        exit(1);
+    }
+    fill_random(buf, CRC_MAX + 16, 1);
+
+    /* every length to 600 at every offset to 15 */
+    for (i = 0; i < 3; i++)
+        for (off = 0; off < 16; off++) {
+            reg = init[i] ^ 0xffffffff;
+            for (n = 0; ; n++) {
+                c = reg ^ 0xffffffff;
+                check_value("crc32_z", crc32_z(init[i], buf + off, n), c,
+                            init[i], off, n);
+                check_value("crc32", crc32(init[i], buf + off, (uInt)n), c,
+                            init[i], off, n);
+                if (n == 600)
+                    break;
+                reg ^= buf[off + n];
+                for (b = 0; b < 8; b++)
+                    reg = reg & 1 ? (reg >> 1) ^ CRC_POLY : reg >> 1;
+            }
+        }
+
+    /* lengths near the method changes, and long lengths, in order */
+    k = 0;
+    for (d = 0; d <= 18; d++)
+        len[k++] = 1392 - 9 + d;
+    for (j = sizeof(batch) / sizeof(batch[0]); j--;)
+        for (m = 3; m <= 6; m += 3)
+            for (d = 0; d <= 18; d++)
+                len[k++] = (z_size_t)batch[j] * m - 9 + d;
+    for (j = 0; j < sizeof(big) / sizeof(big[0]); j++)
+        len[k++] = big[j];
+    for (i = 1; i < k; i++)
+        for (j = i; j && len[j - 1] > len[j]; j--) {
+            n = len[j];
+            len[j] = len[j - 1];
+            len[j - 1] = n;
+        }
+    for (i = 0; i < sizeof(offs) / sizeof(offs[0]); i++) {
+        off = offs[i];
+        reg = init[i % 3] ^ 0xffffffff;
+        last = 0;
+        for (j = 0; j < k; j++) {
+            for (n = last; n < len[j]; n++) {
+                reg ^= buf[off + n];
+                for (b = 0; b < 8; b++)
+                    reg = reg & 1 ? (reg >> 1) ^ CRC_POLY : reg >> 1;
+            }
+            last = len[j];
+            check_value("crc32_z", crc32_z(init[i % 3], buf + off, last),
+                        reg ^ 0xffffffff, init[i % 3], off, last);
+        }
+    }
+
+    /* pieces of varied lengths, and combinations */
+    c = crc32_z(0, buf, CRC_MAX);
+    a = crc32(0, Z_NULL, 0);
+    for (off = 0, i = 0; off < CRC_MAX; off += n, i++) {
+        n = 1 + (i * 7919) % 5000;
+        if (n > CRC_MAX - off)
+            n = CRC_MAX - off;
+        a = crc32_z(a, buf + off, n);
+    }
+    check_value("crc32_z pieces", a, c, 0, 0, CRC_MAX);
+    for (n = 0; n <= 70000; n += n < 100 ? 1 : 6997) {
+        a = crc32_combine(crc32_z(0, buf, CRC_MAX - n),
+                          crc32_z(0, buf + CRC_MAX - n, n), (z_off_t)n);
+        check_value("crc32_combine", a, c, 0, CRC_MAX - n, n);
+        op = crc32_combine_gen((z_off_t)n);
+        a = crc32_combine_op(crc32_z(0, buf, CRC_MAX - n),
+                             crc32_z(0, buf + CRC_MAX - n, n), op);
+        check_value("crc32_combine_op", a, c, 0, CRC_MAX - n, n);
+    }
+    check_value("crc32 of Z_NULL", crc32(0x1234, Z_NULL, 10), 0, 0x1234, 0,
+                10);
+
+    free(len);
+    free(buf);
+    printf("crc32 check ok\n");
+}
+
+/* ===========================================================================
  * Usage:  example [output.gz  [input.gz]]
  */
 
@@ -511,6 +648,7 @@ int main(int argc, char *argv[]) {
 
     printf("zlib version %s = 0x%04x, compile flags = 0x%lx\n",
             ZLIB_VERSION, (unsigned)ZLIB_VERNUM, zlibCompileFlags());
+    test_crc32();
 
     compr    = (Byte*)calloc((uInt)comprLen, 1);
     uncompr  = (Byte*)calloc((uInt)uncomprLen, 1);
