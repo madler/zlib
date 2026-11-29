@@ -123,6 +123,15 @@
 #  define SSSE3_ATTR __attribute__((target("ssse3")))
 #endif
 
+/* 16 ones then 16 zeros for masking the vector */
+local const unsigned char adler32_mask[32] = {
+    255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255
+};
+
+/* at this length or more, align to a 16-byte boundary */
+#define SSSE3_ALIGN 8192
+
 /* Return true if cpuid reports SSSE3. */
 local int adler32_simd_ask(void) {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -143,6 +152,8 @@ local int adler32_simd_ask(void) {
   four chunks per loop. The weighted sums for s2 of the four chunks are added
   in 16 bits, then into 32-bit sums once per loop. The byte sums for s1, and
   the running s1 for calculating the remainder of s2, are kept in 32 bits.
+
+  For SSSE3_ALIGN bytes or more, sum the bytes up to the next 16-byte boundary.
  */
 SSSE3_ATTR NOINLINE
 local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
@@ -156,6 +167,25 @@ local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
     zero = _mm_setzero_si128();
     s1 = (unsigned)adler & 0xffff;
     s2 = (unsigned)(adler >> 16);
+    k = (0 - (z_size_t)buf) & 15;
+    if (len >= SSSE3_ALIGN && k) {
+        x0 = _mm_and_si128(_mm_loadu_si128((const __m128i *)buf),
+                           _mm_loadu_si128((const __m128i *)
+                                           (adler32_mask + 16 - k)));
+        vs1 = _mm_sad_epu8(x0, zero);
+        vs2 = _mm_madd_epi16(_mm_maddubs_epi16(x0, taps), ones);
+        vs1 = _mm_add_epi32(vs1, _mm_shuffle_epi32(vs1, 0x4e));
+        vs2 = _mm_add_epi32(vs2, _mm_shuffle_epi32(vs2, 0x4e));
+        vs2 = _mm_add_epi32(vs2, _mm_shuffle_epi32(vs2, 0xb1));
+        n = (unsigned)_mm_cvtsi128_si32(vs1);
+        s2 += s1 * (unsigned)k + (unsigned)_mm_cvtsi128_si32(vs2) -
+              (unsigned)((16 - k) * n);
+        s1 += (unsigned)n;
+        MOD(s1);
+        MOD(s2);
+        buf += k;
+        len -= k;
+    }
     while (len) {
         n = len < NMAX ? len : NMAX;
         len -= n;
@@ -233,6 +263,12 @@ local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
 #  include <arm_neon.h>
 #endif
 
+/* 16 ones then 16 zeros for masking the vector */
+local const unsigned char adler32_mask[32] = {
+    255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255
+};
+
 /* the weights 32..1, as bytes and as 16-bit values */
 local const unsigned char adler32_taps8[32] = {
     32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17,
@@ -255,8 +291,10 @@ local const unsigned short adler32_taps16[32] = {
  */
 #if defined(__aarch64__) || defined(_M_ARM64)
 #  define NEON_QUARTERS 4
+#  define NEON_ALIGN 4096
 #else
 #  define NEON_QUARTERS 2
+#  define NEON_ALIGN NEON_LONG
 #  if !defined(__clang__) && defined(__GNUC__)
 #    define NEON_PRELOAD
 #  endif
@@ -264,6 +302,13 @@ local const unsigned short adler32_taps16[32] = {
 #define NEON_BLOCK 4096
 #define NEON_LONG 384
 #define NEON_COLS 128
+
+/* let the compiler know that p is aligned to 16 bytes */
+#if defined(__GNUC__) || defined(__clang__)
+#  define NEON_ALIGNED(p) ((const Bytef *)__builtin_assume_aligned(p, 16))
+#else
+#  define NEON_ALIGNED(p) (p)
+#endif
 
 #if NEON_QUARTERS == 4
 #  define ADD_HIGH(c, x) vaddw_high_u8(c, x)
@@ -392,6 +437,8 @@ local void adler32_pieces(uint32x4_t *s1v, uint32x4_t *s2v, const Bytef *buf,
   sums are added into 32 bits for the remainder of s2.
 
   On 32-bit ARM do 64 bytes per loop instead, as two 32-byte quarters.
+
+  For NEON_ALIGN bytes or more, sum the bytes up to the next 16-byte boundary.
  */
 NOINLINE
 local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
@@ -426,6 +473,20 @@ local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
         MOD(s2);
         return s1 | ((uLong)s2 << 16);
     }
+    k = (unsigned)(0 - (z_size_t)buf) & 15;
+    if (len >= NEON_ALIGN && k) {
+        x0 = vandq_u8(vld1q_u8(buf), vld1q_u8(adler32_mask + 16 - k));
+        vs1 = vpaddlq_u16(vpaddlq_u8(x0));
+        x1 = vld1q_u8(adler32_taps8 + 16);
+        ha = vmull_u8(vget_low_u8(x0), vget_low_u8(x1));
+        ha = MLAL8_HIGH(ha, x0, x1);
+        vs2 = vpaddlq_u16(ha);
+        n = SUM32(vs1);
+        s2 += s1 * k + SUM32(vs2) - (16 - k) * n;
+        s1 += n;
+        buf += k;
+        len -= k;
+    }
     do {
         n = len < NEON_BLOCK ? (unsigned)len & ~15U : NEON_BLOCK;
         len -= n;
@@ -433,6 +494,9 @@ local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
         vs1 = vdupq_n_u32(0);
         vs2 = vs1;
         if (n >= NEON_LONG) {
+#if NEON_QUARTERS == 2
+            buf = NEON_ALIGNED(buf);
+#endif
             ha = vdupq_n_u16(0);
             hb = ha;
             c0 = ha;
