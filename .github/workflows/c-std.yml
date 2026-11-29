@@ -121,6 +121,7 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v6
       with:
+        persist-credentials: false
         show-progress: 'false'
 
     - name: Install packages (Linux)
@@ -232,6 +233,7 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v6
       with:
+        persist-credentials: false
         show-progress: 'false'
 
     - name: Generate project files (cmake)
