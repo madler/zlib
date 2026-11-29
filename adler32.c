@@ -26,7 +26,7 @@
     do { \
         unsigned long tmp = a >> 16; \
         a &= 0xffffUL; \
-        a += (tmp << 4) - tmp; \
+        a += (unsigned)((tmp << 4) - tmp); \
     } while (0)
 #  define MOD28(a) \
     do { \
@@ -55,6 +55,99 @@
 #  define MOD(a) a %= BASE
 #  define MOD28(a) a %= BASE
 #  define MOD63(a) a %= (z_off64_t)BASE
+#endif
+
+/*
+  If ADLER32_SIMD is defined, then adler32_simd() is called for lengths of
+  ADLER32_SIMD_MIN or more. If ADLER32_SIMD_RT is defined, then the presence of
+  the vector instructions is determined at run time using adler32_simd_ask().
+  Z_NO_ADLER32_SIMD can be defined to not use the vector instructions at all.
+  Z_TEST_ADLER32_SIMD_ABSENT can be defined to force the run-time check to
+  fail, for testing purposes. Z_ADLER32_SIMD_MIN can be defined to set the
+  minimum length at which to use the SIMD code, for benchmarking purposes, or
+  for fine tuning by the fussy builder. If not, ADLER32_SIMD_DEF_MIN is used.
+ */
+
+/* NOINLINE keeps the vector code from being inlined, so adler32() on short
+   lengths doesn't pay the penalty of saving and restoring vector registers. */
+#if defined(__GNUC__) || defined(__clang__)
+#  define NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#  define NOINLINE __declspec(noinline)
+#else
+#  define NOINLINE
+#endif
+
+/*
+  Define ADLER32_ATOMIC to 1 for lock-free C11 atomics, 2 for the lock-free
+  built-ins of gcc and clang, or 3 for MSVC, which guarantees atomic loads and
+  stores of aligned 32-bit values. If none of those are available, it is not
+  defined, in which case the vector code is not used if a real-time check would
+  be required.
+ */
+#ifndef Z_NO_ADLER32_SIMD
+#  if defined(__STDC__) && defined(__STDC_VERSION__) && \
+      __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#    include <stdatomic.h>
+#    if ATOMIC_INT_LOCK_FREE == 2
+#      define ADLER32_ATOMIC 1
+#    endif
+#  elif (defined(__GNUC__) || defined(__clang__)) && \
+        defined(__GCC_ATOMIC_INT_LOCK_FREE) && __GCC_ATOMIC_INT_LOCK_FREE == 2
+#    define ADLER32_ATOMIC 2
+#  elif defined(_MSC_VER)
+#    define ADLER32_ATOMIC 3
+#  endif
+#endif
+#ifdef ADLER32_SIMD
+#  ifdef Z_ADLER32_SIMD_MIN
+#    define ADLER32_SIMD_MIN Z_ADLER32_SIMD_MIN
+#  else
+#    define ADLER32_SIMD_MIN ADLER32_SIMD_DEF_MIN
+#  endif
+#endif
+
+#ifdef ADLER32_SIMD_RT
+/*
+  adler32_known is 0 if it is not known yet, 1 if the vector instructions are
+  absent, and 2 if they are present. Initially when adler32_known is 0,
+  multiple threads may consult the oracle, which is fine.
+ */
+#  if ADLER32_ATOMIC == 1
+local atomic_int adler32_known;
+#    define ADLER32_GET() \
+        atomic_load_explicit(&adler32_known, memory_order_relaxed)
+#    define ADLER32_SET(v) \
+        atomic_store_explicit(&adler32_known, v, memory_order_relaxed)
+#  elif ADLER32_ATOMIC == 2
+local int adler32_known;
+#    define ADLER32_GET() __atomic_load_n(&adler32_known, __ATOMIC_RELAXED)
+#    define ADLER32_SET(v) \
+        __atomic_store_n(&adler32_known, v, __ATOMIC_RELAXED)
+#  else
+local volatile long adler32_known;
+#    define ADLER32_GET() ((int)adler32_known)
+#    define ADLER32_SET(v) (adler32_known = (v))
+#  endif
+
+/* Return true if the processor has vector instructions, saving the answer so
+   as to not have to ask again. */
+local int adler32_simd_have(void) {
+    int known;
+
+    known = ADLER32_GET();
+    if (known == 0) {
+        known = adler32_simd_ask() ? 2 : 1;
+#  ifdef Z_TEST_ADLER32_SIMD_ABSENT
+        known = 1;
+#  endif
+        ADLER32_SET(known);
+    }
+    return known == 2;
+}
+#  define ADLER32_SIMD_HAVE() adler32_simd_have()
+#else
+#  define ADLER32_SIMD_HAVE() 1
 #endif
 
 /* ========================================================================= */
@@ -95,6 +188,17 @@ uLong ZEXPORT adler32_z(uLong adler, const Bytef *buf, z_size_t len) {
         MOD28(sum2);            /* only added so many BASE's */
         return adler | (sum2 << 16);
     }
+
+#ifdef ADLER32_SIMD
+    /* use the vector instructions if they are available and it's worth it */
+    if (len >= ADLER32_SIMD_MIN && ADLER32_SIMD_HAVE()) {
+        if (adler >= BASE)
+            adler -= BASE;
+        if (sum2 >= BASE)
+            sum2 -= BASE;
+        return adler32_simd(adler | (sum2 << 16), buf, len);
+    }
+#endif
 
     /* do length NMAX blocks -- requires just one modulo operation */
     while (len >= NMAX) {
