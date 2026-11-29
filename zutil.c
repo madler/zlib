@@ -141,6 +141,30 @@ uLong ZEXPORT zlibCompileFlags(void) {
     return flags;
 }
 
+#ifdef Z_HWCAP
+#include <sys/auxv.h>
+#ifndef AT_HWCAP
+#  define AT_HWCAP 16
+#endif
+#ifndef AT_HWCAP2
+#  define AT_HWCAP2 26
+#endif
+
+/* hwcap2 true returns the AT_HWCAP2 bits, otherwise the AT_HWCAP bits. */
+unsigned long ZLIB_INTERNAL z_hwcap(int hwcap2) {
+    unsigned long bits;
+
+#ifdef Z_AUXV
+    bits = getauxval(hwcap2 ? AT_HWCAP2 : AT_HWCAP);
+#else
+    if (elf_aux_info(hwcap2 ? AT_HWCAP2 : AT_HWCAP, &bits,
+                     (int)sizeof(bits)) != 0)
+        bits = 0;
+#endif
+    return bits;
+}
+#endif
+
 #ifdef ZLIB_DEBUG
 #include <stdlib.h>
 #  ifndef verbose

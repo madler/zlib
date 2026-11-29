@@ -114,3 +114,8 @@ ZLIB_1.3.2 {
   local:
     inflate_fixed;
 } ZLIB_1.3.1.2;
+
+ZLIB_1.4.1 {
+  local:
+    z_hwcap;
+} ZLIB_1.3.2;

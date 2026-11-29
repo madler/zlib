@@ -348,6 +348,39 @@ extern z_const char * const z_errmsg[10]; /* indexed by 2-zlib_error */
 #define ZSWAP32(q) ((((q) >> 24) & 0xff) + (((q) >> 8) & 0xff00) + \
                     (((q) & 0xff00) << 8) + (((q) & 0xff) << 24))
 
+/*
+  Define Z_HWCAP when ARM and RISC-V hardware instruction support can be
+  queried. Then the z_hwcap() function in zutil.c uses getauxval() on Linux
+  (Z_AUXV) or elf_aux_info() on FreeBSD and OpenBSD (Z_ELFAUX). z_hwcap(0)
+  returns the AT_HWCAP bits, and z_hwcap(1) the AT_HWCAP2 bits.
+ */
+#if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
+#  if defined(__linux__)
+#    if defined(__has_include)
+#      if __has_include(<sys/auxv.h>)
+#        define Z_AUXV
+#      endif
+#    elif defined(__GLIBC__) && (__GLIBC__ > 2 || \
+                                 (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 16))
+#      define Z_AUXV
+#    endif
+#    if defined(__ANDROID__) && defined(__ANDROID_API__) && \
+        __ANDROID_API__ < 18
+#      undef Z_AUXV
+#    endif
+#  elif defined(__FreeBSD__) && __FreeBSD__ >= 12
+#    define Z_ELFAUX
+#  elif defined(__OpenBSD__) && defined(__has_include)
+#    if __has_include(<sys/auxv.h>)
+#      define Z_ELFAUX
+#    endif
+#  endif
+#  if defined(Z_AUXV) || defined(Z_ELFAUX)
+#    define Z_HWCAP
+     unsigned long ZLIB_INTERNAL z_hwcap(int hwcap2);
+#  endif
+#endif
+
 #ifdef Z_ONCE
 /*
   Create a local z_once() function depending on the availability of atomics.

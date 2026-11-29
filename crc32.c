@@ -232,11 +232,11 @@
   the hardware instructions.
 
   Define ARMCRC32_ASK to ask the operating system if the feature is present, in
-  which case define one of ARMCRC32_AUXV, ARMCRC32_ELFAUX, ARMCRC32_SYSCTL,
-  ARMCRC32_NETBSD, or ARMCRC32_WIN to use, respectively, getauxval() on Linux,
-  elf_aux_info() on FreeBSD and OpenBSD, sysctlbyname() on Apple systems, the
-  ID registers from sysctlbyname() on NetBSD, or IsProcessorFeaturePresent() on
-  Windows.
+  which case define one of ARMCRC32_HWCAP, ARMCRC32_SYSCTL, ARMCRC32_NETBSD, or
+  ARMCRC32_WIN to use, respectively, z_hwcap() in zutil.c for getauxval() on
+  Linux or elf_aux_info() on FreeBSD and OpenBSD, sysctlbyname() on Apple
+  systems, IsProcessorFeaturePresent() on Windows, or the ID registers from
+  sysctlbyname() on NetBSD.
 
   The build can define Z_NO_ARMCRC32_RT to disallow the run-time check.
  */
@@ -262,30 +262,9 @@
 #    elif defined(__GNUC__) && __GNUC__ >= (ARMCRC32_WORD == 8 ? 6 : 8)
 #      define ARMCRC32_CC
 #    endif
-#    if defined(__linux__)
-#      if defined(__has_include)
-#        if __has_include(<sys/auxv.h>)
-#          define ARMCRC32_AUXV         /* getauxval() */
-#        endif
-#      elif defined(__GLIBC__) && (__GLIBC__ > 2 || \
-                                   (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 16))
-#        define ARMCRC32_AUXV
-#      endif
-#      if defined(__ANDROID__) && defined(__ANDROID_API__) && \
-          __ANDROID_API__ < 18
-#        undef ARMCRC32_AUXV
-#      endif
-#      ifdef ARMCRC32_AUXV
-#        define ARMCRC32_OS
-#      endif
-#    elif defined(__FreeBSD__) && __FreeBSD__ >= 12
-#      define ARMCRC32_ELFAUX           /* elf_aux_info() */
+#    if defined(Z_HWCAP)
+#      define ARMCRC32_HWCAP            /* z_hwcap() */
 #      define ARMCRC32_OS
-#    elif defined(__OpenBSD__) && defined(__has_include)
-#      if __has_include(<sys/auxv.h>)   /* OpenBSD 7.6 and later */
-#        define ARMCRC32_ELFAUX         /* elf_aux_info() */
-#        define ARMCRC32_OS
-#      endif
 #    elif defined(__NetBSD__) && ARMCRC32_WORD == 8
 #      define ARMCRC32_NETBSD           /* sysctlbyname() for ID registers */
 #      define ARMCRC32_OS
@@ -808,20 +787,13 @@ const z_crc_t FAR * ZEXPORT get_crc_table(void) {
  */
 #define ARM_HAVE_CRC32 1
 #define ARM_HAVE_PMULL 2
-#if defined(ARMCRC32_AUXV) || defined(ARMCRC32_ELFAUX)
-#  include <sys/auxv.h>
-#  ifndef AT_HWCAP
-#    define AT_HWCAP 16
-#  endif
-#  ifndef AT_HWCAP2
-#    define AT_HWCAP2 26
-#  endif
+#ifdef ARMCRC32_HWCAP
 #  if ARMCRC32_WORD == 8
-#    define ARM_AT AT_HWCAP
+#    define ARM_IN_HWCAP2 0         /* in AT_HWCAP */
 #    define ARM_BIT_CRC32 7         /* HWCAP_CRC32 */
 #    define ARM_BIT_PMULL 4         /* HWCAP_PMULL */
 #  else
-#    define ARM_AT AT_HWCAP2
+#    define ARM_IN_HWCAP2 1         /* in AT_HWCAP2 */
 #    define ARM_BIT_CRC32 4         /* HWCAP2_CRC32 */
 #    define ARM_BIT_PMULL 1         /* HWCAP2_PMULL */
 #  endif
@@ -854,15 +826,8 @@ local int arm_sysctl(const char *name) {
    bits set if the respective capapility is present. */
 local int arm_probe(int want) {
     int caps = 0;
-#if defined(ARMCRC32_AUXV) || defined(ARMCRC32_ELFAUX)
-    unsigned long bits;
-#  ifdef ARMCRC32_AUXV
-    bits = getauxval(ARM_AT);
-#  else
-    bits = 0;
-    if (elf_aux_info(ARM_AT, &bits, sizeof(bits)) != 0)
-        bits = 0;
-#  endif
+#ifdef ARMCRC32_HWCAP
+    unsigned long bits = z_hwcap(ARM_IN_HWCAP2);
     if ((bits >> ARM_BIT_CRC32) & 1)
         caps |= ARM_HAVE_CRC32;
     if ((bits >> ARM_BIT_PMULL) & 1)
