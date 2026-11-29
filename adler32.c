@@ -99,6 +99,120 @@
 #    define ADLER32_ATOMIC 3
 #  endif
 #endif
+
+#if !defined(Z_NO_ADLER32_SIMD) && !defined(ADLER32_SIMD) && \
+    defined(ADLER32_ATOMIC) && \
+    (defined(__x86_64__) || defined(__i386__) || \
+     ((defined(_M_X64) || defined(_M_IX86)) && !defined(_M_ARM64EC))) && \
+    ((defined(__GNUC__) && \
+      (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9))) || \
+     defined(__clang__) || defined(_MSC_VER))
+/* =========================================================================
+ * SSSE3 on x86 and x86-64. cpuid is used to check for the extensions.
+ */
+#define ADLER32_SIMD
+#define ADLER32_SIMD_RT
+#define ADLER32_SIMD_DEF_MIN 32
+
+#include <tmmintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#  include <intrin.h>
+#  define SSSE3_ATTR
+#else
+#  include <cpuid.h>
+#  define SSSE3_ATTR __attribute__((target("ssse3")))
+#endif
+
+/* Return true if cpuid reports SSSE3. */
+local int adler32_simd_ask(void) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    int info[4];
+
+    __cpuid(info, 1);
+    return (info[2] >> 9) & 1;
+#else
+    unsigned a, b, c, d;
+
+    return __get_cpuid(1, &a, &b, &c, &d) ? (int)((c >> 9) & 1) : 0;
+#endif
+}
+
+/*
+  Return the Adler-32 of the len bytes at buf, given the sums in adler.
+  Compute blocks of NMAX bytes at a time, breaking each into 16-byte chunks,
+  four chunks per loop. The weighted sums for s2 of the four chunks are added
+  in 16 bits, then into 32-bit sums once per loop. The byte sums for s1, and
+  the running s1 for calculating the remainder of s2, are kept in 32 bits.
+ */
+SSSE3_ATTR NOINLINE
+local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
+    __m128i taps, ones, zero, vs1, vps, vs2, x0, x1, x2, x3, w;
+    unsigned s1, s2;
+    z_size_t n, k;
+
+    taps = _mm_setr_epi8(
+        16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+    ones = _mm_set1_epi16(1);
+    zero = _mm_setzero_si128();
+    s1 = (unsigned)adler & 0xffff;
+    s2 = (unsigned)(adler >> 16);
+    while (len) {
+        n = len < NMAX ? len : NMAX;
+        len -= n;
+        s2 += s1 * (unsigned)(n & ~(z_size_t)15);
+        vs1 = _mm_setzero_si128();
+        vps = _mm_setzero_si128();
+        vs2 = _mm_setzero_si128();
+        for (k = n >> 6; k; k--) {
+            x0 = _mm_loadu_si128((const __m128i *)buf);
+            x1 = _mm_loadu_si128((const __m128i *)(buf + 16));
+            x2 = _mm_loadu_si128((const __m128i *)(buf + 32));
+            x3 = _mm_loadu_si128((const __m128i *)(buf + 48));
+            buf += 64;
+            vps = _mm_add_epi32(vps, vs1);
+            vs1 = _mm_add_epi32(vs1, _mm_sad_epu8(x0, zero));
+            vps = _mm_add_epi32(vps, vs1);
+            vs1 = _mm_add_epi32(vs1, _mm_sad_epu8(x1, zero));
+            vps = _mm_add_epi32(vps, vs1);
+            vs1 = _mm_add_epi32(vs1, _mm_sad_epu8(x2, zero));
+            vps = _mm_add_epi32(vps, vs1);
+            vs1 = _mm_add_epi32(vs1, _mm_sad_epu8(x3, zero));
+            w = _mm_add_epi16(_mm_maddubs_epi16(x0, taps),
+                              _mm_maddubs_epi16(x1, taps));
+            w = _mm_add_epi16(w, _mm_maddubs_epi16(x2, taps));
+            w = _mm_add_epi16(w, _mm_maddubs_epi16(x3, taps));
+            vs2 = _mm_add_epi32(vs2, _mm_madd_epi16(w, ones));
+        }
+        k = (n >> 4) & 3;
+        if (k) {
+            w = _mm_setzero_si128();
+            do {
+                x0 = _mm_loadu_si128((const __m128i *)buf);
+                buf += 16;
+                vps = _mm_add_epi32(vps, vs1);
+                vs1 = _mm_add_epi32(vs1, _mm_sad_epu8(x0, zero));
+                w = _mm_add_epi16(w, _mm_maddubs_epi16(x0, taps));
+            } while (--k);
+            vs2 = _mm_add_epi32(vs2, _mm_madd_epi16(w, ones));
+        }
+
+        /* add up the lanes, with s1 in lanes 0 and 2 from psadbw */
+        vs2 = _mm_add_epi32(vs2, _mm_slli_epi32(vps, 4));
+        vs2 = _mm_add_epi32(vs2, _mm_shuffle_epi32(vs2, 0x4e));
+        vs1 = _mm_add_epi32(vs1, _mm_shuffle_epi32(vs1, 0x4e));
+        vs2 = _mm_add_epi32(vs2, _mm_shuffle_epi32(vs2, 0xb1));
+        s1 += (unsigned)_mm_cvtsi128_si32(vs1);
+        s2 += (unsigned)_mm_cvtsi128_si32(vs2);
+        for (n &= 15; n; n--) {
+            s1 += *buf++;
+            s2 += s1;
+        }
+        MOD(s1);
+        MOD(s2);
+    }
+    return s1 | ((uLong)s2 << 16);
+}
+#endif /* SSSE3 */
 #ifdef ADLER32_SIMD
 #  ifdef Z_ADLER32_SIMD_MIN
 #    define ADLER32_SIMD_MIN Z_ADLER32_SIMD_MIN
