@@ -628,6 +628,131 @@ static void test_crc32(void) {
 }
 
 /* ===========================================================================
+ * Update the Adler-32 sums s[0] and s[1] with the bytes from buf[from] up to
+ * buf[to - 1], a byte at a time. This is as simple as it gets.
+ */
+static void adler_bytes(unsigned long *s, const unsigned char *buf,
+                        z_size_t from, z_size_t to) {
+    while (from < to) {
+        s[0] += buf[from++];
+        if (s[0] >= 65521)
+            s[0] -= 65521;
+        s[1] += s[0];
+        if (s[1] >= 65521)
+            s[1] -= 65521;
+    }
+}
+
+/* ===========================================================================
+ * Test adler32() and adler32_z() against a byte-at-a-time Adler-32, for every
+ * length to 600 at every offset from 0 to 15, around multiples of the block
+ * lengths of the methods, and long lengths. Do those with pseudo-random data
+ * as well as with all 0xff bytes, for the largest sums. Adler-32 is checked
+ * with five starting values, including the largest valid sums, as well as sums
+ * that are not valid, for which the result should still be reduced. Also check
+ * computing an Adler-32 in pieces, and adler32_combine().
+ */
+#define ADLER_MAX ((z_size_t)1 << 20)
+static void test_adler32(void) {
+    static const unsigned long init[] = {1, 0x9abcdef0, 0xfff0fff0,
+                                         0xfffffff0, 0xffffffff};
+    static const unsigned block[] = {4096, 4112, 5376, 5504, 5536, 5552,
+                                     8192};
+    static const z_size_t big[] = {65535, 65536, 65537, 131072 + 5,
+                                   ADLER_MAX - 1, ADLER_MAX};
+    static const z_size_t offs[] = {0, 1, 5, 7, 8, 13, 15};
+    unsigned char *buf, *data;
+    z_size_t *len, n, k, i, j, off, last;
+    unsigned long s[2], a, c;
+    unsigned m, d, ff;
+
+    buf = (unsigned char *)malloc(2 * (ADLER_MAX + 16));
+    len = (z_size_t *)malloc(1024 * sizeof(z_size_t));
+    if (buf == Z_NULL || len == Z_NULL) {
+        printf("out of memory\n");
+        exit(1);
+    }
+    fill_random(buf, ADLER_MAX + 16, 2);
+    memset(buf + ADLER_MAX + 16, 0xff, ADLER_MAX + 16);
+
+    /* every length to 600 at every offset to 15 */
+    for (ff = 0; ff < 2; ff++) {
+        data = buf + ff * (ADLER_MAX + 16);
+        for (i = 0; i < 5; i++)
+            for (off = 0; off < 16; off++) {
+                s[0] = (init[i] & 0xffff) % 65521;
+                s[1] = (init[i] >> 16) % 65521;
+                for (n = 0;; n++) {
+                    c = s[0] | (s[1] << 16);
+                    check_value("adler32_z",
+                                adler32_z(init[i], data + off, n), c,
+                                init[i], off, n);
+                    check_value("adler32",
+                                adler32(init[i], data + off, (uInt)n), c,
+                                init[i], off, n);
+                    if (n == 600)
+                        break;
+                    adler_bytes(s, data + off, n, n + 1);
+                }
+            }
+    }
+
+    /* lengths near multiples of the blocks, and long lengths, in order */
+    k = 0;
+    for (j = 0; j < sizeof(block) / sizeof(block[0]); j++)
+        for (m = 1; m <= 3; m++)
+            for (d = 0; d <= 34; d++)
+                len[k++] = (z_size_t)block[j] * m - 17 + d;
+    for (j = 0; j < sizeof(big) / sizeof(big[0]); j++)
+        len[k++] = big[j];
+    for (i = 1; i < k; i++)         /* insertion sort */
+        for (j = i; j && len[j - 1] > len[j]; j--) {
+            n = len[j];
+            len[j] = len[j - 1];
+            len[j - 1] = n;
+        }
+    for (ff = 0; ff < 2; ff++) {
+        data = buf + ff * (ADLER_MAX + 16);
+        for (i = 0; i < sizeof(offs) / sizeof(offs[0]); i++) {
+            off = offs[i];
+            a = init[(i + ff) % 5];
+            s[0] = (a & 0xffff) % 65521;
+            s[1] = (a >> 16) % 65521;
+            last = 0;
+            for (j = 0; j < k; j++) {
+                adler_bytes(s, data + off, last, len[j]);
+                last = len[j];
+                check_value("adler32_z", adler32_z(a, data + off, last),
+                            s[0] | (s[1] << 16), a, off, last);
+            }
+        }
+    }
+
+    /* pieces of varied lengths, and combinations */
+    c = adler32_z(1, buf, ADLER_MAX);
+    a = adler32(0, Z_NULL, 0);
+    for (off = 0, i = 0; off < ADLER_MAX; off += n, i++) {
+        n = 1 + (i * 7919) % 5000;
+        if (n > ADLER_MAX - off)
+            n = ADLER_MAX - off;
+        a = adler32_z(a, buf + off, n);
+    }
+    check_value("adler32_z pieces", a, c, 1, 0, ADLER_MAX);
+    for (n = 0; n <= 70000; n += n < 100 ? 1 : 6997) {
+        a = adler32_combine(adler32_z(1, buf, ADLER_MAX - n),
+                            adler32_z(1, buf + ADLER_MAX - n, n),
+                            (z_off_t)n);
+        check_value("adler32_combine", a, c, 1, ADLER_MAX - n, n);
+    }
+    check_value("adler32 of Z_NULL", adler32(0x1234, Z_NULL, 10), 1, 0x1234,
+                0, 10);
+
+    free(len);
+    free(buf);
+    printf("adler32 check ok\n");
+}
+
+/* ===========================================================================
  * Usage:  example [output.gz  [input.gz]]
  */
 
@@ -648,6 +773,7 @@ int main(int argc, char *argv[]) {
 
     printf("zlib version %s = 0x%04x, compile flags = 0x%lx\n",
             ZLIB_VERSION, (unsigned)ZLIB_VERNUM, zlibCompileFlags());
+    test_adler32();
     test_crc32();
 
     compr    = (Byte*)calloc((uInt)comprLen, 1);
