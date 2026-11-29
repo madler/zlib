@@ -215,10 +215,14 @@ local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
 #endif /* SSSE3 */
 
 #if !defined(Z_NO_ADLER32_SIMD) && !defined(ADLER32_SIMD) && \
-    ((defined(__aarch64__) && defined(__ARM_NEON)) || defined(_M_ARM64)) && \
-    !defined(__AARCH64EB__)
+    (defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(_M_ARM64)) && \
+    !defined(__ARM_BIG_ENDIAN) && !defined(__AARCH64EB__) && \
+    !defined(__ARMEB__)
 /* =========================================================================
- * NEON on little-endian 64-bit ARM. No run-time check is needed.
+ * NEON on little-endian ARM. There is no run-time check. This is always used
+ * for 64-bit ARM, which always has NEON, but is only used for 32-bit ARM if
+ * the compiler is told it is targeting NEON. In that case, the compiled code
+ * will only work on 32-bit processors with NEON.
  */
 #define ADLER32_SIMD
 #define ADLER32_SIMD_DEF_MIN 32
@@ -245,20 +249,49 @@ local const unsigned short adler32_taps16[32] = {
   NEON_LONG bytes or more use the long loop. Shorter blocks, and what is left
   after the long loop, use column sums if there are NEON_COLS bytes or more.
   Otherwise, each 32-byte piece is multiplied by its weights.
+
+  On 32-bit ARM, which has half the vector registers, the long loop takes 64
+  bytes a step, as two quarters.
  */
+#if defined(__aarch64__) || defined(_M_ARM64)
+#  define NEON_QUARTERS 4
+#else
+#  define NEON_QUARTERS 2
+#  if !defined(__clang__) && defined(__GNUC__)
+#    define NEON_PRELOAD
+#  endif
+#endif
 #define NEON_BLOCK 4096
 #define NEON_LONG 384
 #define NEON_COLS 128
 
-#define ADD_HIGH(c, x) vaddw_high_u8(c, x)
-#define MLAL_HIGH(acc, c, t) vmlal_high_u16(acc, c, t)
-#define MLAL8_HIGH(acc, x, t) vmlal_high_u8(acc, x, t)
-#define SUM32(v) vaddvq_u32(v)
+#if NEON_QUARTERS == 4
+#  define ADD_HIGH(c, x) vaddw_high_u8(c, x)
+#  define MLAL_HIGH(acc, c, t) vmlal_high_u16(acc, c, t)
+#  define MLAL8_HIGH(acc, x, t) vmlal_high_u8(acc, x, t)
+#  define SUM32(v) vaddvq_u32(v)
+#else
+#  define ADD_HIGH(c, x) vaddw_u8(c, vget_high_u8(x))
+#  define MLAL_HIGH(acc, c, t) \
+    vmlal_u16(acc, vget_high_u16(c), vget_high_u16(t))
+#  define MLAL8_HIGH(acc, x, t) \
+    vmlal_u8(acc, vget_high_u8(x), vget_high_u8(t))
+#  define SUM32(v) adler32_sum32(v)
+
+/* Return the sum of the lanes of v. */
+local unsigned adler32_sum32(uint32x4_t v) {
+    uint32x2_t t;
+
+    t = vadd_u32(vget_low_u32(v), vget_high_u32(v));
+    return vget_lane_u32(vpadd_u32(t, t), 0);
+}
+#endif
 
 /* h += the pairwise sums of a and b. gcc before 14 copies the accumulators
-   in the long loop if this is done in place, so for those, a and
+   in the 64-bit ARM long loop if this is done in place, so for those, a and
    b are summed and then added to h. */
-#if !defined(__clang__) && defined(__GNUC__) && __GNUC__ < 14
+#if NEON_QUARTERS == 4 && !defined(__clang__) && defined(__GNUC__) && \
+    __GNUC__ < 14
 #  define PAIRS(h, a, b) h = vaddq_u16(h, vpadalq_u8(vpaddlq_u8(a), b))
 #else
 #  define PAIRS(h, a, b) \
@@ -357,12 +390,18 @@ local void adler32_pieces(uint32x4_t *s1v, uint32x4_t *s2v, const Bytef *buf,
   quarter and into a sum per byte position. The position sums are weighted
   into 32 bits for s2 once, at the end of the block. Once per loop, the s1
   sums are added into 32 bits for the remainder of s2.
+
+  On 32-bit ARM do 64 bytes per loop instead, as two 32-byte quarters.
  */
 NOINLINE
 local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
     uint8x16_t x0, x1;
     uint16x8_t ha, hb, c0, c1, c2, c3;
+#if NEON_QUARTERS == 4
     uint16x8_t hc, hd, c4, c5, c6, c7;
+#elif defined(NEON_PRELOAD)
+    uint8x16_t x2, x3;
+#endif
     uint32x4_t vp0, vp1, vs1, vs2, w0, w1, w2, w3;
     unsigned s1, s2, n, k;
 
@@ -417,6 +456,7 @@ local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
                 x1 = vld1q_u8((p) + 16); \
                 ADDQ(h, x0, x1); \
             } while (0)
+#if NEON_QUARTERS == 4
 #define QUARTER2(h, p) \
             do { \
                 x0 = vld1q_u8(p); \
@@ -456,6 +496,49 @@ local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
             c1 = vaddq_u16(c1, c5);
             c2 = vaddq_u16(c2, c6);
             c3 = vaddq_u16(c3, c7);
+#else
+            k = n >> 6;
+            n &= 63;
+#  ifdef NEON_PRELOAD
+            /* load each quarter during the one before, with the last step
+               after the loop */
+            x0 = vld1q_u8(buf);
+            x1 = vld1q_u8(buf + 16);
+            while (--k) {
+                x2 = vld1q_u8(buf + 32);
+                x3 = vld1q_u8(buf + 48);
+                ADDQ(ha, x0, x1);
+                x0 = vld1q_u8(buf + 64);
+                x1 = vld1q_u8(buf + 80);
+                ADDQ(hb, x2, x3);
+                buf += 64;
+                vp0 = vpadalq_u16(vp0, ha);
+                vp1 = vpadalq_u16(vp1, hb);
+            }
+            x2 = vld1q_u8(buf + 32);
+            x3 = vld1q_u8(buf + 48);
+            ADDQ(ha, x0, x1);
+            ADDQ(hb, x2, x3);
+            buf += 64;
+            vp0 = vpadalq_u16(vp0, ha);
+            vp1 = vpadalq_u16(vp1, hb);
+#  else
+            do {
+                QUARTER(ha, buf);
+                QUARTER(hb, buf + 32);
+                buf += 64;
+                vp0 = vpadalq_u16(vp0, ha);
+                vp1 = vpadalq_u16(vp1, hb);
+            } while (--k);
+#  endif
+
+            /* s1, and the sum over the halves of s1 before each */
+            vs1 = vpaddlq_u16(ha);
+            w1 = vpaddlq_u16(hb);
+            vs1 = vaddq_u32(vs1, w1);
+            w0 = vshlq_n_u32(vaddq_u32(vp0, vp1), 1);
+            w0 = vsubq_u32(w0, vaddq_u32(w1, vs1));
+#endif
 #undef QUARTER
 #undef ADDQ
 #undef ADDC
