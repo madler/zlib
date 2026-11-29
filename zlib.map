@@ -118,4 +118,6 @@ ZLIB_1.3.2 {
 ZLIB_1.4.1 {
   local:
     z_hwcap;
+    adler32_simd_built;
+    crc32_hw_built;
 } ZLIB_1.3.2;

@@ -1235,7 +1235,11 @@ ZEXTERN uLong ZEXPORT zlibCompileFlags(void);
     One-time table building (smaller code, but not thread-safe if true):
      12: BUILDFIXED -- build static block decoding tables when needed
      13: DYNAMIC_CRC_TABLE -- build CRC calculation tables when needed
-     14,15: 0 (reserved)
+
+    Hardware acceleration compiled in (a processor may still lack the
+    instructions, which is not checked here):
+     14: Adler-32 vector code -- adler32() can use it
+     15: CRC-32 hardware code -- crc32() can use it
 
     Library content (indicates missing functionality):
      16: NO_GZCOMPRESS -- gz* functions cannot compress (to avoid linking

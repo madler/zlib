@@ -1896,3 +1896,17 @@ uLong ZEXPORT crc32_combine64(uLong crc1, uLong crc2, z_off64_t len2) {
 uLong ZEXPORT crc32_combine(uLong crc1, uLong crc2, z_off_t len2) {
     return crc32_combine64(crc1, crc2, (z_off64_t)len2);
 }
+
+#ifndef MAKECRCH
+/* =========================================================================
+ * Return 1 if the hardware CRC-32 code is compiled into this build, for
+ * zlibCompileFlags().
+ */
+int ZLIB_INTERNAL crc32_hw_built(void) {
+#ifdef ARMCRC32
+    return 1;
+#else
+    return 0;
+#endif
+}
+#endif

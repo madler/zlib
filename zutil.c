@@ -94,6 +94,8 @@ uLong ZEXPORT zlibCompileFlags(void) {
 #ifdef DYNAMIC_CRC_TABLE
     flags += 1 << 13;
 #endif
+    flags += (uLong)adler32_simd_built() << 14;
+    flags += (uLong)crc32_hw_built() << 15;
 #ifdef NO_GZCOMPRESS
     flags += 1L << 16;
 #endif

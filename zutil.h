@@ -313,6 +313,11 @@ extern z_const char * const z_errmsg[10]; /* indexed by 2-zlib_error */
    void ZLIB_INTERNAL zmemzero(void FAR *, z_size_t);
 #endif
 
+/* Report whether the vector Adler-32 and hardware CRC-32 code are compiled in,
+   for zlibCompileFlags() */
+int ZLIB_INTERNAL adler32_simd_built(void);
+int ZLIB_INTERNAL crc32_hw_built(void);
+
 /* Diagnostic functions */
 #ifdef ZLIB_DEBUG
 #  include <stdio.h>

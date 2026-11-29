@@ -756,10 +756,54 @@ static void test_adler32(void) {
  * Usage:  example [output.gz  [input.gz]]
  */
 
+/* Names of the bits of zlibCompileFlags() from bit 8 up, for show_flags(). */
+static const struct {
+    unsigned bit;
+    const char *name;
+} flag_names[] = {
+    {8, "ZLIB_DEBUG"},
+    {9, "ASM code (ASMV or ASMINF)"},
+    {10, "ZLIB_WINAPI calling convention"},
+    {12, "BUILDFIXED"},
+    {13, "DYNAMIC_CRC_TABLE"},
+    {14, "adler32 vector code compiled in"},
+    {15, "crc32 hardware code compiled in"},
+    {16, "NO_GZCOMPRESS"},
+    {17, "NO_GZIP"},
+    {20, "PKZIP_BUG_WORKAROUND"},
+    {21, "FASTEST"},
+    {24, "s* sprintf variant (20 arguments at most)"},
+    {25, "*printf sprintf variant (gzprintf() not secure)"},
+    {26, "void sprintf variant (inferred string length)"},
+    {27, "gzprintf() not present"}
+};
+
+/* Print the four type sizes in flags, then each bit set from bit 8 up. Bits
+   that are 0 are not printed. */
+static void show_flags(uLong flags) {
+    static const char *sizes[] = {"16 bits", "32 bits", "64 bits", "other"};
+    static const char *types[] = {"uInt", "uLong", "voidpf", "z_off_t"};
+    unsigned i, bit, k;
+    const char *name;
+
+    for (i = 0; i < 4; i++)
+        printf("  %s: %s\n", types[i], sizes[(flags >> (2 * i)) & 3]);
+    for (bit = 8; bit < 32; bit++) {
+        if (((flags >> bit) & 1) == 0)
+            continue;
+        name = "reserved";
+        for (k = 0; k < sizeof(flag_names) / sizeof(flag_names[0]); k++)
+            if (flag_names[k].bit == bit)
+                name = flag_names[k].name;
+        printf("  %s\n", name);
+    }
+}
+
 int main(int argc, char *argv[]) {
     Byte *compr, *uncompr;
     uLong uncomprLen = 20000;
     uLong comprLen = 3 * uncomprLen;
+    uLong flags;
     static const char* myVersion = ZLIB_VERSION;
 
     if (zlibVersion()[0] != myVersion[0]) {
@@ -771,8 +815,11 @@ int main(int argc, char *argv[]) {
                 zlibVersion());
     }
 
-    printf("zlib version %s = 0x%04x, compile flags = 0x%lx\n",
-            ZLIB_VERSION, (unsigned)ZLIB_VERNUM, zlibCompileFlags());
+    flags = zlibCompileFlags();
+    printf("zlib version %s = 0x%04x\n",
+            ZLIB_VERSION, (unsigned)ZLIB_VERNUM);
+    printf("Compile flags:\n");
+    show_flags(flags);
     test_adler32();
     test_crc32();
 

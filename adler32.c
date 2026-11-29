@@ -931,3 +931,15 @@ uLong ZEXPORT adler32_combine(uLong adler1, uLong adler2, z_off_t len2) {
 uLong ZEXPORT adler32_combine64(uLong adler1, uLong adler2, z_off64_t len2) {
     return adler32_combine_(adler1, adler2, len2);
 }
+
+/* =========================================================================
+ * Return 1 if the vector Adler-32 code is compiled into this build, for
+ * zlibCompileFlags().
+ */
+int ZLIB_INTERNAL adler32_simd_built(void) {
+#ifdef ADLER32_SIMD
+    return 1;
+#else
+    return 0;
+#endif
+}
