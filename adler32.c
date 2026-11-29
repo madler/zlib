@@ -40,8 +40,8 @@
     } while (0)
 #  define MOD63(a) \
     do { /* this assumes a is not negative */ \
-        z_off64_t tmp = a >> 32; \
-        a &= 0xffffffffL; \
+        z_off64_t tmp = (a >> 16) >> 16; \
+        a &= (z_off64_t)0xffffffffL; \
         a += (tmp << 8) - (tmp << 5) + tmp; \
         tmp = a >> 16; \
         a &= 0xffffL; \
@@ -49,12 +49,12 @@
         tmp = a >> 16; \
         a &= 0xffffL; \
         a += (tmp << 4) - tmp; \
-        if (a >= BASE) a -= BASE; \
+        if (a >= (z_off64_t)BASE) a -= (z_off64_t)BASE; \
     } while (0)
 #else
 #  define MOD(a) a %= BASE
 #  define MOD28(a) a %= BASE
-#  define MOD63(a) a %= BASE
+#  define MOD63(a) a %= (z_off64_t)BASE
 #endif
 
 /* ========================================================================= */
