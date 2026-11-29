@@ -1,5 +1,5 @@
 /* adler32.c -- compute the Adler-32 checksum of a data stream
- * Copyright (C) 1995-2011, 2016 Mark Adler
+ * Copyright (C) 1995-2026 Mark Adler
  * For conditions of distribution and use, see copyright notice in zlib.h
  */
 
@@ -72,8 +72,11 @@ uLong ZEXPORT adler32_z(uLong adler, const Bytef *buf, z_size_t len) {
         if (adler >= BASE)
             adler -= BASE;
         sum2 += adler;
-        if (sum2 >= BASE)
+        if (sum2 >= BASE) {
             sum2 -= BASE;
+            if (sum2 >= BASE)
+                sum2 -= BASE;
+        }
         return adler | (sum2 << 16);
     }
 
