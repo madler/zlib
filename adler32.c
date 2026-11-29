@@ -634,6 +634,133 @@ local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
     return s1 | ((uLong)s2 << 16);
 }
 #endif /* NEON */
+
+#if !defined(Z_NO_ADLER32_SIMD) && !defined(ADLER32_SIMD) && \
+    defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && \
+    ((defined(__riscv_vector) && defined(__riscv_v_intrinsic) && \
+      __riscv_v_intrinsic >= 12000) || \
+     (defined(Z_HWCAP) && defined(ADLER32_ATOMIC) && \
+      ((defined(__clang__) && __clang_major__ >= 19) || \
+       (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 14))))
+/* =========================================================================
+ * RISC-V (64-bit) using the RVV vector extension. This is use unconditionally
+ * if the compiler is targeting RVV, or, if lock-free atomics are available,
+ * it's used if the operating system reports that the processor has RVV.
+ */
+#define ADLER32_SIMD
+#define ADLER32_SIMD_DEF_MIN 160
+
+#include <riscv_vector.h>
+#ifdef __riscv_vector
+#  define RVV_ATTR
+#else
+#  define RVV_ATTR __attribute__((target("arch=+v")))
+#  define ADLER32_SIMD_RT
+
+/* Return true if the operating system reports that the processor has the
+   vector extension, the bit for the letter V. (Cute.) */
+local int adler32_simd_ask(void) {
+    return (z_hwcap(0) >> ('V' - 'A')) & 1;
+}
+#endif
+
+/*
+  Return the Adler-32 of the len bytes at buf, given the sums in adler. Compute
+  blocks of up to NMAX bytes at a time, a vector of up to 256 bytes per step,
+  with a lane per byte position. The bytes are added in 16 bits into a sum per
+  byte position, and once per step those position sums are added in 16 bits
+  into a running total. Every 22 steps, the running total is added into 32
+  bits, before it can overflow. At the end of the block, s1 is the sum of the
+  position sums, and s2 is the step size times the 32-bit totals, plus the
+  position sums weighted by their distance from the end of the step.
+
+  This is compiled twice using a big ole macro. First with the bytes of a step
+  in one vector register, the 16-bit sums in two, and the 32-bit sums in four
+  (LMUL 1), and the second with twice each of those (LMUL 2). LMUL 1 is faster
+  for shorter data, and LMUL 2 for longer, with the break at around 4K.
+ */
+#define RVV(f, l) __riscv_##f##l
+#define RVV2(f, l, t) __riscv_##f##l##t
+#define RVV_SPLIT 4096
+#define RVV_KERNEL(NAME, L8, L16, L32, V8, V16, V32) \
+RVV_ATTR NOINLINE \
+local uLong NAME(uLong adler, const Bytef *buf, z_size_t len) { \
+    V8 x; \
+    V16 at, ab, bb; \
+    V32 bt; \
+    vuint32m1_t r; \
+    unsigned s1, s2, sa, sb, pad; \
+    z_size_t vl, full, part, mmax, m, batch; \
+    \
+    vl = RVV(vsetvl_e8, L8)(256); \
+    s1 = (unsigned)adler & 0xffff; \
+    s2 = (unsigned)(adler >> 16); \
+    full = len / vl; \
+    part = len % vl; \
+    mmax = NMAX / vl; \
+    if (mmax > 257) \
+        mmax = 257; \
+    do { \
+        m = full; \
+        if (m > mmax - (part != 0)) \
+            m = mmax - (part != 0); \
+        full -= m; \
+        pad = full == 0 && part ? (unsigned)(vl - part) : 0; \
+        s2 += s1 * (unsigned)(m * vl + (pad ? part : 0)); \
+        at = RVV(vmv_v_x_u16, L16)(0, vl); \
+        bt = RVV(vmv_v_x_u32, L32)(0, vl); \
+        m += pad != 0; \
+        while (m) { \
+            batch = m < 22 ? m : 22; \
+            m -= batch; \
+            bt = RVV(vwmaccu_vx_u32, L32)(bt, (unsigned short)batch, at, \
+                                          vl); \
+            ab = RVV(vmv_v_x_u16, L16)(0, vl); \
+            bb = ab; \
+            if (m == 0 && pad) \
+                batch--; \
+            for (; batch; batch--) { \
+                x = RVV(vle8_v_u8, L8)(buf, vl); \
+                buf += vl; \
+                bb = RVV(vadd_vv_u16, L16)(bb, ab, vl); \
+                ab = RVV(vwaddu_wv_u16, L16)(ab, x, vl); \
+            } \
+            if (m == 0 && pad) { \
+                x = RVV2(vle8_v_u8, L8, _tu)(RVV(vmv_v_x_u8, L8)(0, vl), \
+                                             buf, part); \
+                buf += part; \
+                bb = RVV(vadd_vv_u16, L16)(bb, ab, vl); \
+                ab = RVV(vwaddu_wv_u16, L16)(ab, x, vl); \
+            } \
+            bt = RVV(vwaddu_wv_u32, L32)(bt, bb, vl); \
+            at = RVV(vadd_vv_u16, L16)(at, ab, vl); \
+        } \
+        \
+        r = __riscv_vmv_v_x_u32m1(0, 1); \
+        sa = __riscv_vmv_x_s_u32m1_u32( \
+                RVV2(vwredsumu_vs_u16, L16, _u32m1)(at, r, vl)); \
+        bt = RVV(vmul_vx_u32, L32)(bt, (unsigned)vl, vl); \
+        bt = RVV(vwmaccu_vv_u32, L32)(bt, at, \
+                RVV(vrsub_vx_u16, L16)(RVV(vid_v_u16, L16)(vl), \
+                                       (unsigned short)vl, vl), vl); \
+        sb = __riscv_vmv_x_s_u32m1_u32( \
+                RVV2(vredsum_vs_u32, L32, _u32m1)(bt, r, vl)); \
+        s1 += sa; \
+        s2 += sb - pad * sa; \
+        MOD(s1); \
+        MOD(s2); \
+    } while (full); \
+    return s1 | ((uLong)s2 << 16); \
+}
+RVV_KERNEL(adler32_rvv1, m1, m2, m4, vuint8m1_t, vuint16m2_t, vuint32m4_t)
+RVV_KERNEL(adler32_rvv2, m2, m4, m8, vuint8m2_t, vuint16m4_t, vuint32m8_t)
+
+/* Use LMUL 1 or LMUL 2, depending on the length. */
+local uLong adler32_simd(uLong adler, const Bytef *buf, z_size_t len) {
+    return len < RVV_SPLIT ? adler32_rvv1(adler, buf, len) :
+                             adler32_rvv2(adler, buf, len);
+}
+#endif /* RVV */
 #ifdef ADLER32_SIMD
 #  ifdef Z_ADLER32_SIMD_MIN
 #    define ADLER32_SIMD_MIN Z_ADLER32_SIMD_MIN
