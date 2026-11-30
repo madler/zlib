@@ -34,6 +34,7 @@ if(NOT DEFINED CMAKE_BUILD_TYPE AND NOT IS_MULTI)
     set(CMAKE_BUILD_TYPE Release)
 endif(NOT DEFINED CMAKE_BUILD_TYPE AND NOT IS_MULTI)
 
+include(CMakePushCheckState)
 include(CheckCSourceCompiles)
 include(CheckSymbolExists)
 include(CheckIncludeFile)
@@ -145,14 +146,20 @@ endif(NOT ZLIB_MAP_WRITTEN)
 #
 # Check to see if we have large file support
 #
-set(CMAKE_REQUIRED_DEFINITIONS -D_LARGEFILE64_SOURCE=1)
+cmake_push_check_state()
+list(APPEND CMAKE_REQUIRED_DEFINITIONS -D_LARGEFILE64_SOURCE=1)
 check_type_size(off64_t OFF64_T)
-unset(CMAKE_REQUIRED_DEFINITIONS) # clear variable
+cmake_pop_check_state()
 
 #
 # Check for fseeko
 #
+# fseeko is POSIX; without a feature-test macro it is not declared under strict
+# ISO C modes (e.g. -std=c17). Mirror the _POSIX_C_SOURCE that gzguts.h sets.
+cmake_push_check_state()
+list(APPEND CMAKE_REQUIRED_DEFINITIONS -D_POSIX_C_SOURCE=200112L)
 check_symbol_exists(fseeko stdio.h HAVE_FSEEKO)
+cmake_pop_check_state()
 
 #
 # Check for stdarg.h
@@ -167,10 +174,12 @@ check_include_file(unistd.h HAVE_UNISTD_H)
 #
 # Check visibility attribute is supported
 #
+cmake_push_check_state()
+# CMAKE_REQUIRED_FLAGS is a space-separated string, not a list.
 if(MSVC)
-    set(CMAKE_REQUIRED_FLAGS "-WX")
+    string(APPEND CMAKE_REQUIRED_FLAGS " -WX")
 else(MSVC)
-    set(CMAKE_REQUIRED_FLAGS "-Werror")
+    string(APPEND CMAKE_REQUIRED_FLAGS " -Werror")
 endif(MSVC)
 check_c_source_compiles(
     "
@@ -182,7 +191,7 @@ check_c_source_compiles(
         }
     "
     HAVE___ATTR__VIS_HIDDEN)
-unset(CMAKE_REQUIRED_FLAGS)
+cmake_pop_check_state()
 
 set(ZLIB_PC ${zlib_BINARY_DIR}/zlib.pc)
 if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
