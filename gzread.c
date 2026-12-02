@@ -12,9 +12,10 @@
    also needs to loop to manage the fact that read() returns an int. If the
    descriptor is non-blocking and read() returns with no data in order to avoid
    blocking, then gz_load() will return 0 if some data has been read, or -1 if
-   no data has been read. Either way, state->again is set true to indicate a
-   non-blocking event. If errno is non-zero on return, then there was an error
-   signaled from read().  *have is set to the number of bytes read. */
+   no data has been read. Either way, state->again is set to the errno of the
+   stall (EAGAIN or EWOULDBLOCK) to indicate a non-blocking event. If errno is
+   non-zero on return, then there was an error signaled from read().  *have is
+   set to the number of bytes read. */
 local int gz_load(gz_statep state, unsigned char *buf, unsigned len,
                   unsigned *have) {
     int ret;
@@ -34,7 +35,7 @@ local int gz_load(gz_statep state, unsigned char *buf, unsigned len,
     } while (*have < len);
     if (ret < 0) {
         if (BLOCKED(errno)) {
-            state->again = 1;
+            state->again = errno;
             if (*have != 0)
                 return 0;
         }
@@ -417,6 +418,11 @@ local z_size_t gz_read(gz_statep state, voidp buf, z_size_t len) {
     if (len && state->eof)
         state->past = 1;
 
+    /* if nothing is returned after a stall, give the caller the stall's errno,
+       since an allocation after the read() may have changed errno */
+    if (got == 0 && state->again)
+        errno = state->again;
+
     /* return number of bytes read into user buffer */
     return got;
 }
@@ -438,8 +444,11 @@ int ZEXPORT gzread(gzFile file, voidp buf, unsigned len) {
     if (state->err != Z_OK && state->err != Z_BUF_ERROR && !state->again &&
             state->x.have == 0)
         return -1;
-    if (state->again)
+    if (state->again) {
+        /* a stall is reported only by the call whose read() stalled */
         gz_error(state, Z_OK, NULL);
+        state->again = 0;
+    }
 
     /* since an int is returned, make sure len fits in one, otherwise return
        with an error (this avoids a flaw in the interface) -- keep a pending
