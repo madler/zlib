@@ -1183,13 +1183,23 @@ int ZEXPORT inflateGetDictionary(z_streamp strm, Bytef *dictionary,
 
     /* copy dictionary */
     if (state->whave && dictionary != Z_NULL) {
-        zmemcpy(dictionary, state->window + state->wnext,
-                state->whave - state->wnext);
-        zmemcpy(dictionary + state->whave - state->wnext,
-                state->window, state->wnext);
+        uInt copy = state->whave;
+        if (dictLength != Z_NULL && *dictLength < copy)
+            copy = *dictLength;      /* do not write past the caller's buffer */
+        if (copy <= state->whave - state->wnext)
+            zmemcpy(dictionary, state->window + state->wnext, copy);
+        else {
+            uInt part = state->whave - state->wnext;
+            if (part)
+                zmemcpy(dictionary, state->window + state->wnext, part);
+            if (copy > part)
+                zmemcpy(dictionary + part, state->window, copy - part);
+        }
+        if (dictLength != Z_NULL)
+            *dictLength = copy;      /* number of bytes actually returned */
     }
-    if (dictLength != Z_NULL)
-        *dictLength = state->whave;
+    else if (dictLength != Z_NULL)
+        *dictLength = state->whave;  /* query: size of the dictionary */
     return Z_OK;
 }
 
