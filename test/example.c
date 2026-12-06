@@ -438,6 +438,11 @@ static void test_dict_deflate(Byte *compr, uLong comprLen) {
         fprintf(stderr, "deflate should report Z_STREAM_END\n");
         exit(1);
     }
+    if (c_stream.total_in != strlen(hello)+1) {
+        fprintf(stderr, "deflate with dict: total_in %lu, should be %lu\n",
+                c_stream.total_in, (unsigned long)strlen(hello)+1);
+        exit(1);
+    }
     err = deflateEnd(&c_stream);
     CHECK_ERR(err, "deflateEnd");
 }

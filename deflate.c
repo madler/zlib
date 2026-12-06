@@ -562,6 +562,7 @@ int ZEXPORT deflateSetDictionary(z_streamp strm, const Bytef *dictionary,
     int wrap;
     unsigned avail;
     z_const unsigned char *next;
+    uLong total;
 
     if (deflateStateCheck(strm) || dictionary == Z_NULL)
         return Z_STREAM_ERROR;
@@ -588,9 +589,11 @@ int ZEXPORT deflateSetDictionary(z_streamp strm, const Bytef *dictionary,
         dictLength = s->w_size;
     }
 
-    /* insert dictionary into window and hash */
+    /* insert dictionary into window and hash -- read_buf() counts what it
+       reads in total_in, but the dictionary is not input, so restore it */
     avail = strm->avail_in;
     next = strm->next_in;
+    total = strm->total_in;
     strm->avail_in = dictLength;
     strm->next_in = (z_const Bytef *)dictionary;
     fill_window(s);
@@ -617,6 +620,7 @@ int ZEXPORT deflateSetDictionary(z_streamp strm, const Bytef *dictionary,
     s->match_available = 0;
     strm->next_in = next;
     strm->avail_in = avail;
+    strm->total_in = total;
     s->wrap = wrap;
     return Z_OK;
 }
