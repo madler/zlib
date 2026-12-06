@@ -672,10 +672,11 @@ ZEXTERN int ZEXPORT deflateGetDictionary(z_streamp strm,
 
      deflateGetDictionary() may return a length less than the window size, even
    when more than the window size in input has been provided. It may return up
-   to 258 bytes less in that case, due to how zlib's implementation of deflate
+   to 262 bytes less in that case, due to how zlib's implementation of deflate
    manages the sliding window and lookahead for matches, where matches can be
-   up to 258 bytes long. If the application needs the last window-size bytes of
-   input, then that would need to be saved by the application outside of zlib.
+   up to 258 bytes long, and the lookahead kept for them is 262 bytes. If the
+   application needs the last window-size bytes of input, then that would need
+   to be saved by the application outside of zlib.
 
      deflateGetDictionary returns Z_OK on success, or Z_STREAM_ERROR if the
    stream state is inconsistent.

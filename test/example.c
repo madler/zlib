@@ -491,6 +491,55 @@ static void test_dict_inflate(Byte *compr, uLong comprLen, Byte *uncompr,
 }
 
 /* ===========================================================================
+ * Test deflateGetDictionary() after more than the window size of input: the
+ * dictionary is at most 262 bytes short of the window (see zlib.h)
+ */
+static void test_dict_get(Byte *compr, uLong comprLen, Byte *uncompr,
+                          uLong uncomprLen) {
+    z_stream c_stream; /* compression stream */
+    int err;
+    uInt len, got, least = 512;
+    static Byte dict[512];
+
+    memset(uncompr, 0, (size_t)uncomprLen);
+    for (len = 513; len <= 1100; len++) {
+        c_stream.zalloc = zalloc;
+        c_stream.zfree = zfree;
+        c_stream.opaque = (voidpf)0;
+
+        err = deflateInit2(&c_stream, 1, Z_DEFLATED, 9, 8,
+                           Z_DEFAULT_STRATEGY);
+        CHECK_ERR(err, "deflateInit2");
+
+        c_stream.next_in = uncompr;
+        c_stream.avail_in = len;
+        c_stream.next_out = compr;
+        c_stream.avail_out = (uInt)comprLen;
+        err = deflate(&c_stream, Z_PARTIAL_FLUSH);
+        CHECK_ERR(err, "deflate");
+
+        err = deflateGetDictionary(&c_stream, dict, &got);
+        CHECK_ERR(err, "deflateGetDictionary");
+        if (got < least)
+            least = got;
+
+        err = deflate(&c_stream, Z_FINISH);
+        if (err != Z_STREAM_END) {
+            fprintf(stderr, "deflate should report Z_STREAM_END\n");
+            exit(1);
+        }
+        err = deflateEnd(&c_stream);
+        CHECK_ERR(err, "deflateEnd");
+    }
+    if (least < 512 - 262) {
+        fprintf(stderr, "deflateGetDictionary: %u bytes, %u short of the "
+                "512-byte window\n", least, 512 - least);
+        exit(1);
+    }
+    printf("deflateGetDictionary(): at least %u of 512 bytes\n", least);
+}
+
+/* ===========================================================================
  * Usage:  example [output.gz  [input.gz]]
  */
 
@@ -544,6 +593,7 @@ int main(int argc, char *argv[]) {
 
     test_dict_deflate(compr, comprLen);
     test_dict_inflate(compr, comprLen, uncompr, uncomprLen);
+    test_dict_get(compr, comprLen, uncompr, uncomprLen);
 
     free(compr);
     free(uncompr);
