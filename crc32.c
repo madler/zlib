@@ -1294,7 +1294,7 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
             /* Little endian. */
 
             z_crc_t crc0;
-            z_word_t word0;
+            z_word_t word0, comb;
 #if NLOW > 1
             z_crc_t crc1;
             z_word_t word1;
@@ -1381,23 +1381,24 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
               Process the last block, combining the CRCs of the NLOW braids at
               the same time.
              */
-            crc = crc_word(crc0 ^ words[0]);
+            comb = crc_word(crc0 ^ words[0]);
 #if NLOW > 1
-            crc = crc_word(crc1 ^ words[1] ^ crc);
+            comb = crc_word(crc1 ^ words[1] ^ comb);
 #if NLOW > 2
-            crc = crc_word(crc2 ^ words[2] ^ crc);
+            comb = crc_word(crc2 ^ words[2] ^ comb);
 #if NLOW > 3
-            crc = crc_word(crc3 ^ words[3] ^ crc);
+            comb = crc_word(crc3 ^ words[3] ^ comb);
 #if NLOW > 4
-            crc = crc_word(crc4 ^ words[4] ^ crc);
+            comb = crc_word(crc4 ^ words[4] ^ comb);
 #if NLOW > 5
-            crc = crc_word(crc5 ^ words[5] ^ crc);
+            comb = crc_word(crc5 ^ words[5] ^ comb);
 #endif
 #endif
 #endif
 #endif
 #endif
             words += NLOW;
+            crc = comb;
         }
         else {
             /* Big endian. */
@@ -1420,7 +1421,7 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
 #endif
 
             /* Initialize the CRC for each braid. */
-            crc0 = byte_swap(crc);
+            crc0 = byte_swap((z_word_t)crc);
 #if NLOW > 1
             crc1 = 0;
 #if NLOW > 2
@@ -1584,7 +1585,7 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
             /* Little endian. */
 
             z_crc_t crc0;
-            z_word_t word0;
+            z_word_t word0, comb;
 #if N > 1
             z_crc_t crc1;
             z_word_t word1;
@@ -1671,23 +1672,24 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
               Process the last block, combining the CRCs of the N braids at the
               same time.
              */
-            crc = crc_word(crc0 ^ words[0]);
+            comb = crc_word(crc0 ^ words[0]);
 #if N > 1
-            crc = crc_word(crc1 ^ words[1] ^ crc);
+            comb = crc_word(crc1 ^ words[1] ^ comb);
 #if N > 2
-            crc = crc_word(crc2 ^ words[2] ^ crc);
+            comb = crc_word(crc2 ^ words[2] ^ comb);
 #if N > 3
-            crc = crc_word(crc3 ^ words[3] ^ crc);
+            comb = crc_word(crc3 ^ words[3] ^ comb);
 #if N > 4
-            crc = crc_word(crc4 ^ words[4] ^ crc);
+            comb = crc_word(crc4 ^ words[4] ^ comb);
 #if N > 5
-            crc = crc_word(crc5 ^ words[5] ^ crc);
+            comb = crc_word(crc5 ^ words[5] ^ comb);
 #endif
 #endif
 #endif
 #endif
 #endif
             words += N;
+            crc = comb;
         }
         else {
             /* Big endian. */
@@ -1710,7 +1712,7 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 #endif
 
             /* Initialize the CRC for each braid. */
-            crc0 = byte_swap(crc);
+            crc0 = byte_swap((z_word_t)crc);
 #if N > 1
             crc1 = 0;
 #if N > 2
