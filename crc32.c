@@ -309,6 +309,43 @@
 #  endif
 #endif
 
+/*
+  On x86-64, compute the CRC-32 using the PCLMULQDQ carry-less multiply and
+  SSSE3 instructions. cpuid is used to check for those instructions at run
+  time, unless the compiler is already targeting them (__PCLMUL__ and
+  __SSSE3__). Lock-free atomics are required to save the answer from cpuid.
+  Z_NO_PCLMUL avoids compiling this code, and Z_TEST_PCLMUL_ABSENT avoids using
+  this code at run time, even if the instructions are present, both for testing
+  purposes.
+ */
+#if !defined(Z_NO_PCLMUL) && !defined(MAKECRCH) && \
+    (defined(__x86_64__) || (defined(_M_X64) && !defined(_M_ARM64EC))) && \
+    ((defined(__GNUC__) && \
+      (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9))) || \
+     defined(__clang__) || defined(_MSC_VER))
+#  if defined(__PCLMUL__) && defined(__SSSE3__)
+#    define PCLMUL
+#  else
+#    if defined(__STDC__) && defined(__STDC_VERSION__) && \
+        __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#      include <stdatomic.h>
+#      if ATOMIC_INT_LOCK_FREE == 2
+#        define PCLMUL_ATOMIC 1
+#      endif
+#    elif (defined(__GNUC__) || defined(__clang__)) && \
+          defined(__GCC_ATOMIC_INT_LOCK_FREE) && \
+          __GCC_ATOMIC_INT_LOCK_FREE == 2
+#      define PCLMUL_ATOMIC 2
+#    elif defined(_MSC_VER)
+#      define PCLMUL_ATOMIC 3
+#    endif
+#    ifdef PCLMUL_ATOMIC
+#      define PCLMUL
+#      define PCLMUL_RT
+#    endif
+#  endif
+#endif
+
 #if defined(W) && (!defined(ARMCRC32) || defined(ARMCRC32_RT) || \
                    defined(DYNAMIC_CRC_TABLE))
 /*
@@ -1534,10 +1571,239 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
 
 #endif
 
+#ifdef PCLMUL
+/* =========================================================================
+ * CRC-32 using the x86-64 PCLMULQDQ carry-less multiply instruction. See:
+ * Vinodh Gopal, Erdinc Ozturk, James Guilford, Gil Wolrich, Wajdi Feghali,
+ * Martin Dixon, and Deniz Karakoyunlu, "Fast CRC Computation for Generic
+ * Polynomials Using PCLMULQDQ Instruction," Intel White Paper, Dec. 2009.
+ */
+#include <emmintrin.h>
+#include <tmmintrin.h>
+#include <wmmintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#  include <intrin.h>
+#  define PCLMUL_ATTR
+#  define PCLMUL_NOINLINE __declspec(noinline)
+#else
+#  ifdef PCLMUL_RT
+#    include <cpuid.h>
+#  endif
+#  define PCLMUL_ATTR __attribute__((target("pclmul,ssse3")))
+#  define PCLMUL_NOINLINE __attribute__((noinline))
+#endif
+
+/*
+  A 128-bit register loaded with 16 bytes of the message has the first bit of
+  the first byte in bit 0, which is the coefficient of x^127, and so on down to
+  bit 127, the coefficient of x^0. The low and high 64-bit halves, L and H,
+  make that polynomial L x^64 + H. To advance it by d bits, multiply L by x^(d
+  + 64) and H by x^d, modulo p(x). The constants for that are x^(d + 32) and
+  x^(d - 32) modulo p(x), bit-reversed, and shifted up one bit to fill out the
+  carry-less product, which puts the result in the same bit order as the
+  message, to be exclusive-ored with the 16 bytes d bits later. That is one
+  fold: two carry-less multiplies and one exclusive-or.
+
+  Four registers are kept going at once, each folded forward 512 bits, for 64
+  bytes per loop. At the end of the loop, the four registers and the zero to
+  three 16-byte blocks that remain are all folded forward to the last block
+  at once, using the constants for 128 to 768 bits, so that the end costs the
+  time of one fold.
+
+  The last one to 15 bytes, if any, are folded in by shifting the register
+  down by that many bytes, which makes room at its end for them, taken from
+  the message's last 16 bytes. The bytes shifted out are placed at the end of
+  an otherwise zero register, and folded forward 128 bits.
+
+  Then the register, with the whole message, is multiplied by x^32 modulo p(x)
+  for the CRC. First the low half is multiplied by x^96 modulo p(x) and the
+  high half shifted down 64 bits (multiplied by x^64), giving a 96-bit
+  polynomial. Then the top 32 bits of that are multiplied by x^64 modulo p(x)
+  and the rest shifted down 32 bits, giving 64 bits. Last, a Barrett
+  reduction: the top 32 bits times mu = x^64 / p(x) gives the quotient in its
+  top 32 bits, which times p(x), exclusive-ored with the 64 bits, leaves the
+  CRC in the low 32 bits.
+ */
+
+/* (x^n modulo p(x), bit-reversed) << 1, for n = 128 d + 32 and 128 d - 32,
+   folding by d = 1..6 times 128 bits, then n = 64 and mu = x^64 / p(x),
+   bit-reversed, and last p(x) bit-reversed (both 33 bits). */
+local const Z_U8 pclmul_k[16] = {
+    0x1751997d0, 0x0ccaa009e,       /* 128 bits */
+    0x0f1da05aa, 0x15a546366,       /* 256 bits */
+    0x03db1ecdc, 0x174359406,       /* 384 bits */
+    0x154442bd4, 0x1c6e41596,       /* 512 bits */
+    0x1c7569e54, 0x0ae0b5394,       /* 640 bits */
+    0x0df068dc2, 0x18cb44e58,       /* 768 bits */
+    0x163cd6124, 0x1f7011641,       /* x^64, mu */
+    0x1db710641, 0                  /* p(x) */
+};
+#define K(d) _mm_loadu_si128((const __m128i *)(pclmul_k + 2 * ((d) - 1)))
+
+/* For shifting a register down by n bytes with PSHUFB, from pclmul_shift + n:
+   the first 16 - n bytes moved down n bytes with zeros above. From
+   pclmul_shift + 16 + n: the first n bytes moved to the top with zeros below.
+   PSHUFB zeros a byte when its index has the high bit set. */
+local const unsigned char pclmul_shift[48] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+};
+
+#define FOLD(x, k) _mm_xor_si128(_mm_clmulepi64_si128(x, k, 0x00), \
+                                 _mm_clmulepi64_si128(x, k, 0x11))
+#define LOAD(p) _mm_loadu_si128(p)
+
+/* Return the CRC from x0, all of the message, multiplying it by x^32 modulo
+   p(x): 128 to 96 bits, 96 to 64, and then the Barrett reduction. */
+local PCLMUL_ATTR z_crc_t pclmul_reduce(__m128i x0) {
+    __m128i x1, x2, k;
+
+    x1 = _mm_set_epi32(0, 0, 0, -1);
+    x0 = _mm_xor_si128(_mm_clmulepi64_si128(x0, K(1), 0x10),
+                       _mm_srli_si128(x0, 8));
+    k = K(7);
+    x0 = _mm_xor_si128(_mm_clmulepi64_si128(_mm_and_si128(x0, x1), k, 0x00),
+                       _mm_srli_si128(x0, 4));
+    x2 = _mm_clmulepi64_si128(_mm_and_si128(x0, x1), k, 0x10);
+    x2 = _mm_clmulepi64_si128(_mm_and_si128(x2, x1), K(8), 0x00);
+    return (z_crc_t)_mm_cvtsi128_si32(_mm_srli_si128(_mm_xor_si128(x0, x2),
+                                                     4));
+}
+
+/* Return the CRC of len bytes at buf, starting with crc, len >= 16. */
+local PCLMUL_ATTR PCLMUL_NOINLINE uLong crc32_pclmul(uLong crc,
+        const unsigned char FAR *buf, z_size_t len) {
+    __m128i x0, x1, x2, x3, k;
+    const __m128i *p;
+    z_size_t n;
+    unsigned r;
+
+    p = (const __m128i *)buf;
+    x0 = _mm_xor_si128(LOAD(p), _mm_cvtsi32_si128((int)~crc));
+    r = (unsigned)len & 15;             /* bytes after the last block */
+    n = len >> 6;                       /* number of 64-byte groups */
+    if (n) {
+        x1 = LOAD(p + 1);
+        x2 = LOAD(p + 2);
+        x3 = LOAD(p + 3);
+        p += 4;
+        k = K(4);
+        while (--n) {
+            x0 = _mm_xor_si128(FOLD(x0, k), LOAD(p));
+            x1 = _mm_xor_si128(FOLD(x1, k), LOAD(p + 1));
+            x2 = _mm_xor_si128(FOLD(x2, k), LOAD(p + 2));
+            x3 = _mm_xor_si128(FOLD(x3, k), LOAD(p + 3));
+            p += 4;
+        }
+        n = (len >> 4) & 3;             /* remaining 16-byte blocks */
+
+        /* Fold the four registers and the n (0..3) remaining blocks forward
+           to the last block, all at once. */
+        x0 = _mm_xor_si128(FOLD(x0, K(n + 3)), FOLD(x1, K(n + 2)));
+        x2 = FOLD(x2, K(n + 1));
+        if (n) {
+            x3 = _mm_xor_si128(FOLD(x3, K(n)), LOAD(p + n - 1));
+            if (n > 1) {
+                x1 = FOLD(LOAD(p), K(n - 1));
+                if (n > 2)
+                    x1 = _mm_xor_si128(x1, FOLD(LOAD(p + 1), K(1)));
+                x3 = _mm_xor_si128(x3, x1);
+            }
+            p += n;
+        }
+        x0 = _mm_xor_si128(_mm_xor_si128(x0, x2), x3);
+    }
+    else {
+        /* Fold the n (1..3) blocks forward to the last one, all at once. */
+        n = len >> 4;
+        p++;
+        if (n > 1) {
+            x0 = _mm_xor_si128(FOLD(x0, K(n - 1)), LOAD(p + n - 2));
+            if (n > 2)
+                x0 = _mm_xor_si128(x0, FOLD(LOAD(p), K(1)));
+            p += n - 1;
+        }
+    }
+
+    /* Fold in the last r (1..15) bytes, if any. */
+    if (r) {
+        x1 = LOAD((const __m128i *)(pclmul_shift + r));
+        x2 = LOAD((const __m128i *)(pclmul_shift + 16 + r));
+        x3 = _mm_and_si128(LOAD((const __m128i *)
+                                ((const unsigned char FAR *)p + r - 16)),
+                           _mm_cmpgt_epi8(x2, _mm_set1_epi8(-1)));
+        x0 = _mm_xor_si128(FOLD(_mm_shuffle_epi8(x0, x2), K(1)),
+                           _mm_or_si128(_mm_shuffle_epi8(x0, x1), x3));
+    }
+
+    return pclmul_reduce(x0) ^ 0xffffffff;
+}
+
+#ifdef PCLMUL_RT
+/*
+  pclmul_known is 0 if it is not known yet, 1 if the instruction is absent, and
+  2 if it is present. Initially when pclmul_known is 0, multiple threads may
+  ask cpuid, which is fine.
+ */
+#  if PCLMUL_ATOMIC == 1
+local atomic_int pclmul_known;
+#    define PCLMUL_GET() \
+        atomic_load_explicit(&pclmul_known, memory_order_relaxed)
+#    define PCLMUL_SET(v) \
+        atomic_store_explicit(&pclmul_known, v, memory_order_relaxed)
+#  elif PCLMUL_ATOMIC == 2
+local int pclmul_known;
+#    define PCLMUL_GET() __atomic_load_n(&pclmul_known, __ATOMIC_RELAXED)
+#    define PCLMUL_SET(v) __atomic_store_n(&pclmul_known, v, __ATOMIC_RELAXED)
+#  else
+local volatile long pclmul_known;
+#    define PCLMUL_GET() ((int)pclmul_known)
+#    define PCLMUL_SET(v) (pclmul_known = (v))
+#  endif
+
+/* Return true if cpuid reports PCLMULQDQ and SSSE3. */
+local int pclmul_ask(void) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    int info[4];
+
+    __cpuid(info, 1);
+    return (info[2] & 0x202) == 0x202;
+#else
+    unsigned a, b, c, d;
+
+    return __get_cpuid(1, &a, &b, &c, &d) && (c & 0x202) == 0x202;
+#endif
+}
+
+/* Ask cpuid, save the answer, and return it: 2 if the processor has
+   PCLMULQDQ and SSSE3, 1 if not. Called only while the answer is unknown,
+   so that its first test of pclmul_known is inlined in crc32_z(). */
+local int pclmul_learn(void) {
+    int known;
+
+    known = pclmul_ask() ? 2 : 1;
+#  ifdef Z_TEST_PCLMUL_ABSENT
+    known = 1;
+#  endif
+    PCLMUL_SET(known);
+    return known;
+}
+#endif
+
+#endif /* PCLMUL */
+
 /* ========================================================================= */
 #ifdef ARMCRC32_RT
 local uLong crc32_soft(uLong crc, const unsigned char FAR *buf,
                        z_size_t len) {
+#elif defined(PCLMUL)
+/* Not inlined into crc32_z(), so that its saving and restoring of registers
+   is not paid by the calls that use PCLMULQDQ. */
+local PCLMUL_NOINLINE uLong crc32_soft(uLong crc,
+                                       const unsigned char FAR *buf,
+                                       z_size_t len) {
 #else
 uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 #endif
@@ -1859,6 +2125,24 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 }
 #endif /* ARMCRC32_RT */
 
+#ifdef PCLMUL
+/* ========================================================================= */
+uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
+    if (len >= 16 && buf != Z_NULL) {
+#ifdef PCLMUL_RT
+        int known;
+
+        known = PCLMUL_GET();
+        if (known == 0)
+            known = pclmul_learn();
+        if (known == 2)
+#endif
+            return crc32_pclmul(crc, buf, len);
+    }
+    return crc32_soft(crc, buf, len);
+}
+#endif /* PCLMUL */
+
 /* ========================================================================= */
 uLong ZEXPORT crc32(uLong crc, const unsigned char FAR *buf, uInt len) {
     #ifdef HAVE_S390X_VX
@@ -1905,7 +2189,7 @@ uLong ZEXPORT crc32_combine(uLong crc1, uLong crc2, z_off_t len2) {
  * zlibCompileFlags().
  */
 int ZLIB_INTERNAL crc32_hw_built(void) {
-#ifdef ARMCRC32
+#if defined(ARMCRC32) || defined(PCLMUL)
     return 1;
 #else
     return 0;
