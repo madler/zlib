@@ -316,7 +316,8 @@
   __SSSE3__). Lock-free atomics are required to save the answer from cpuid.
   Z_NO_PCLMUL avoids compiling this code, and Z_TEST_PCLMUL_ABSENT avoids using
   this code at run time, even if the instructions are present, both for testing
-  purposes.
+  purposes. Z_PCLMUL_MIN sets the length at which to use this code, 5 by
+  default, and no less than 4.
  */
 #if !defined(Z_NO_PCLMUL) && !defined(MAKECRCH) && \
     (defined(__x86_64__) || (defined(_M_X64) && !defined(_M_ARM64EC))) && \
@@ -1593,6 +1594,15 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
 #  define PCLMUL_NOINLINE __attribute__((noinline))
 #endif
 
+#ifdef Z_PCLMUL_MIN
+#  define PCLMUL_MIN Z_PCLMUL_MIN
+#else
+#  define PCLMUL_MIN 5
+#endif
+#if PCLMUL_MIN < 4
+#  error Z_PCLMUL_MIN must be at least 4
+#endif
+
 /*
   A 128-bit register loaded with 16 bytes of the message has the first bit of
   the first byte in bit 0, which is the coefficient of x^127, and so on down to
@@ -1613,7 +1623,9 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
   The last one to 15 bytes, if any, are folded in by shifting the register
   down by that many bytes, which makes room at its end for them, taken from
   the message's last 16 bytes. The bytes shifted out are placed at the end of
-  an otherwise zero register, and folded forward 128 bits.
+  an otherwise zero register, and folded forward 128 bits. Lengths from
+  Z_PCLMUL_MIN to 15 bytes are placed at the end of a zero register in the
+  same way, by crc32_pclmul_short().
 
   Then the register, with the whole message, is multiplied by x^32 modulo p(x)
   for the CRC. First the low half is multiplied by x^96 modulo p(x) and the
@@ -1655,14 +1667,13 @@ local const unsigned char pclmul_shift[48] = {
                                  _mm_clmulepi64_si128(x, k, 0x11))
 #define LOAD(p) _mm_loadu_si128(p)
 
-/* Return the CRC from x0, all of the message, multiplying it by x^32 modulo
-   p(x): 128 to 96 bits, 96 to 64, and then the Barrett reduction. */
-local PCLMUL_ATTR z_crc_t pclmul_reduce(__m128i x0) {
+/* Return the CRC from x0, holding a polynomial of degree less than 96 times
+   x^32 in the message's bit order, reducing it modulo p(x): 96 to 64 bits, and
+   then the Barrett reduction. */
+local PCLMUL_ATTR z_crc_t pclmul_reduce96(__m128i x0) {
     __m128i x1, x2, k;
 
     x1 = _mm_set_epi32(0, 0, 0, -1);
-    x0 = _mm_xor_si128(_mm_clmulepi64_si128(x0, K(1), 0x10),
-                       _mm_srli_si128(x0, 8));
     k = K(7);
     x0 = _mm_xor_si128(_mm_clmulepi64_si128(_mm_and_si128(x0, x1), k, 0x00),
                        _mm_srli_si128(x0, 4));
@@ -1670,6 +1681,13 @@ local PCLMUL_ATTR z_crc_t pclmul_reduce(__m128i x0) {
     x2 = _mm_clmulepi64_si128(_mm_and_si128(x2, x1), K(8), 0x00);
     return (z_crc_t)_mm_cvtsi128_si32(_mm_srli_si128(_mm_xor_si128(x0, x2),
                                                      4));
+}
+
+/* Return the CRC from x0, all of the message, multiplying it by x^32 modulo
+   p(x): first 128 to 96 bits, and then pclmul_reduce96(). */
+local PCLMUL_ATTR z_crc_t pclmul_reduce(__m128i x0) {
+    return pclmul_reduce96(_mm_xor_si128(_mm_clmulepi64_si128(x0, K(1), 0x10),
+                                         _mm_srli_si128(x0, 8)));
 }
 
 /* Return the CRC of len bytes at buf, starting with crc, len >= 16. */
@@ -1740,6 +1758,48 @@ local PCLMUL_ATTR PCLMUL_NOINLINE uLong crc32_pclmul(uLong crc,
 
     return pclmul_reduce(x0) ^ 0xffffffff;
 }
+
+#if PCLMUL_MIN < 16
+/* Return the CRC of len bytes at buf, starting with crc, as crc32_z() does,
+   for len in PCLMUL_MIN..15. The bytes are placed at the end of an otherwise
+   zero register, with the pre-conditioned CRC exclusive-ored into the first
+   four of them. */
+local PCLMUL_ATTR PCLMUL_NOINLINE uLong crc32_pclmul_short(uLong crc,
+        const unsigned char FAR *buf, z_size_t len) {
+    __m128i x0, x1;
+    unsigned r;
+
+    crc = (~crc) & 0xffffffff;
+    r = (unsigned)len;
+#if PCLMUL_MIN < 8
+    if (r < 8) {
+        /* The four to seven bytes, from the first four and the last four
+           (overlapping), placed at the top of a 64-bit word, in the first
+           half of the register. That is the message times x^64, so already
+           past the first step of pclmul_reduce(). */
+        Z_U4 a, b;
+        Z_U8 m;
+
+        zmemcpy(&a, buf, 4);
+        zmemcpy(&b, buf + r - 4, 4);
+        m = (a | ((Z_U8)b << ((r - 4) << 3))) ^ crc;
+        return pclmul_reduce96(_mm_cvtsi64_si128((long long)
+                                                 (m << ((8 - r) << 3)))) ^
+               0xffffffff;
+    }
+#endif
+    /* The eight to 15 bytes, from the first eight in the first half and the
+       last eight already in place in the second half (overlapping the first
+       eight if len < 16), then shuffled to the end of the register. */
+    x0 = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)buf),
+                            _mm_loadl_epi64((const __m128i *)(buf + r - 8)));
+    x1 = LOAD((const __m128i *)(pclmul_shift + 16 + r));
+    x0 = _mm_shuffle_epi8(x0, _mm_unpacklo_epi64(x1,
+                          LOAD((const __m128i *)(pclmul_shift + 8))));
+    x0 = _mm_xor_si128(x0, _mm_shuffle_epi8(_mm_cvtsi32_si128((int)crc), x1));
+    return pclmul_reduce(x0) ^ 0xffffffff;
+}
+#endif
 
 #ifdef PCLMUL_RT
 /*
@@ -2128,7 +2188,7 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 #ifdef PCLMUL
 /* ========================================================================= */
 uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
-    if (len >= 16 && buf != Z_NULL) {
+    if (len >= PCLMUL_MIN && buf != Z_NULL) {
 #ifdef PCLMUL_RT
         int known;
 
@@ -2137,7 +2197,13 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
             known = pclmul_learn();
         if (known == 2)
 #endif
+        {
+#if PCLMUL_MIN < 16
+            if (len < 16)
+                return crc32_pclmul_short(crc, buf, len);
+#endif
             return crc32_pclmul(crc, buf, len);
+        }
     }
     return crc32_soft(crc, buf, len);
 }
