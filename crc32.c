@@ -1600,7 +1600,18 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
 #  else
 #    define PCLMUL_ATTR __attribute__((target("pclmul,ssse3")))
 #  endif
-#  define PCLMUL_NOINLINE __attribute__((noinline))
+#  if defined(__clang__) && defined(__i386__)
+     /* use used to permit clang to tail call from crc32_z() and musttail to
+        force it */
+#    define PCLMUL_NOINLINE __attribute__((noinline, used))
+#    if !defined(_WIN32) && defined(__has_attribute)
+#      if __has_attribute(musttail)
+#        define PCLMUL_TAIL __attribute__((musttail))
+#      endif
+#    endif
+#  else
+#    define PCLMUL_NOINLINE __attribute__((noinline))
+#  endif
 #endif
 
 #ifdef Z_PCLMUL_MIN
@@ -1872,10 +1883,9 @@ local int pclmul_ask(void) {
 #endif
 }
 
-/* Ask cpuid, save the answer, and return it: 2 if the processor has
-   PCLMULQDQ and SSSE3, 1 if not. Called only while the answer is unknown,
-   so that its first test of pclmul_known is inlined in crc32_z(). */
-local int pclmul_learn(void) {
+/* Ask cpuid and save the answer: 2 if the processor has PCLMULQDQ and
+   SSSE3, 1 if not. */
+local void pclmul_learn(void) {
     int known;
 
     known = pclmul_ask() ? 2 : 1;
@@ -1883,7 +1893,15 @@ local int pclmul_learn(void) {
     known = 1;
 #  endif
     PCLMUL_SET(known);
-    return known;
+}
+
+/* The first call to crc32_z(), while the answer is unknown: learn it, and
+   then make the call again. */
+local PCLMUL_NOINLINE uLong crc32_first(uLong crc,
+                                        const unsigned char FAR *buf,
+                                        z_size_t len) {
+    pclmul_learn();
+    return crc32_z(crc, buf, len);
 }
 #endif
 
@@ -2221,15 +2239,28 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 #endif /* ARMCRC32_RT */
 
 #ifdef PCLMUL
+#ifndef PCLMUL_TAIL
+#  define PCLMUL_TAIL
+#endif
 /* ========================================================================= */
 uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
+#ifndef DYNAMIC_CRC_TABLE
+    if (len <= 4) {
+        if (buf == Z_NULL)
+            return 0;
+        crc = (~crc) & 0xffffffff;
+        while (len--)
+            crc = (crc >> 8) ^ crc_table[(crc ^ *buf++) & 0xff];
+        return crc ^ 0xffffffff;
+    }
+#endif
     if (len >= PCLMUL_MIN && buf != Z_NULL) {
 #ifdef PCLMUL_RT
         int known;
 
         known = PCLMUL_GET();
         if (known == 0)
-            known = pclmul_learn();
+            PCLMUL_TAIL return crc32_first(crc, buf, len);
         if (known == 2)
 #endif
         {
@@ -2237,15 +2268,15 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
             if (len < 16) {
 #ifdef PCLMUL_TINY
                 if (len < 8)
-                    return crc32_pclmul_tiny(crc, buf, len);
+                    PCLMUL_TAIL return crc32_pclmul_tiny(crc, buf, len);
 #endif
-                return crc32_pclmul_short(crc, buf, len);
+                PCLMUL_TAIL return crc32_pclmul_short(crc, buf, len);
             }
 #endif
-            return crc32_pclmul(crc, buf, len);
+            PCLMUL_TAIL return crc32_pclmul(crc, buf, len);
         }
     }
-    return crc32_soft(crc, buf, len);
+    PCLMUL_TAIL return crc32_soft(crc, buf, len);
 }
 #endif /* PCLMUL */
 
