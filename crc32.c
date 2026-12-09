@@ -310,20 +310,21 @@
 #endif
 
 /*
-  On x86-64, compute the CRC-32 using the PCLMULQDQ carry-less multiply and
-  SSSE3 instructions. cpuid is used to check for those instructions at run
-  time, unless the compiler is already targeting them (__PCLMUL__ and
-  __SSSE3__). Lock-free atomics are required to save the answer from cpuid.
-  Z_NO_PCLMUL avoids compiling this code, and Z_TEST_PCLMUL_ABSENT avoids using
-  this code at run time, even if the instructions are present, both for testing
-  purposes. Z_PCLMUL_MIN sets the length at which to use this code, 5 by
-  default, and no less than 4.
+  On x86-64 and 32-bit x86, compute the CRC-32 using the PCLMULQDQ carry-less
+  multiply and SSSE3 instructions. cpuid is used to check for those
+  instructions at run time, unless the compiler is already targeting them
+  (__PCLMUL__ and __SSSE3__). Lock-free atomics are required to save the answer
+  from cpuid. Z_NO_PCLMUL avoids compiling this code, and Z_TEST_PCLMUL_ABSENT
+  avoids using this code at run time, even if the instructions are present,
+  both for testing purposes. Z_PCLMUL_MIN sets the length at which to use this
+  code, 5 by default, and no less than 4.
  */
 #if !defined(Z_NO_PCLMUL) && !defined(MAKECRCH) && \
-    (defined(__x86_64__) || (defined(_M_X64) && !defined(_M_ARM64EC))) && \
+    (defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || \
+     (defined(_M_X64) && !defined(_M_ARM64EC))) && \
     ((defined(__GNUC__) && \
       (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9))) || \
-     defined(__clang__) || defined(_MSC_VER))
+     defined(__clang__) || (defined(_MSC_VER) && _MSC_VER >= 1600))
 #  if defined(__PCLMUL__) && defined(__SSSE3__)
 #    define PCLMUL
 #  else
@@ -1574,7 +1575,7 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
 
 #ifdef PCLMUL
 /* =========================================================================
- * CRC-32 using the x86-64 PCLMULQDQ carry-less multiply instruction. See:
+ * CRC-32 using the x86 PCLMULQDQ carry-less multiply instruction. See:
  * Vinodh Gopal, Erdinc Ozturk, James Guilford, Gil Wolrich, Wajdi Feghali,
  * Martin Dixon, and Deniz Karakoyunlu, "Fast CRC Computation for Generic
  * Polynomials Using PCLMULQDQ Instruction," Intel White Paper, Dec. 2009.
@@ -1590,7 +1591,15 @@ local uLong crc32_braid(uLong crc, const unsigned char FAR *buf,
 #  ifdef PCLMUL_RT
 #    include <cpuid.h>
 #  endif
-#  define PCLMUL_ATTR __attribute__((target("pclmul,ssse3")))
+#  if defined(__i386__) && !defined(__linux__) && !defined(__clang__)
+     /* Other than Linux, systems such as Windows, the BSDs, and Solaris
+        may keep the 32-bit stack only four-byte aligned, but gcc assumes
+        16, which it needs for spilling SSE registers */
+#    define PCLMUL_ATTR __attribute__((target("pclmul,ssse3"), \
+                                       force_align_arg_pointer))
+#  else
+#    define PCLMUL_ATTR __attribute__((target("pclmul,ssse3")))
+#  endif
 #  define PCLMUL_NOINLINE __attribute__((noinline))
 #endif
 
@@ -1760,10 +1769,36 @@ local PCLMUL_ATTR PCLMUL_NOINLINE uLong crc32_pclmul(uLong crc,
 }
 
 #if PCLMUL_MIN < 16
+/*
+  Separate out the calculation for 4 to 7 bytes in order to relieve register
+  pressure on the 8 to 15 bytes calculation, avoiding extraneous pushes and
+  pops for those lengths on 32-bit x86.
+ */
+#if PCLMUL_MIN < 8 && !defined(__x86_64__) && !defined(_M_X64)
+#  define PCLMUL_TINY
+local PCLMUL_ATTR PCLMUL_NOINLINE uLong crc32_pclmul_tiny(uLong crc,
+        const unsigned char FAR *buf, z_size_t len) {
+    __m128i x0;
+    Z_U4 a, b;
+    unsigned r;
+
+    crc = (~crc) & 0xffffffff;
+    r = (unsigned)len;
+    zmemcpy(&a, buf, 4);
+    zmemcpy(&b, buf + r - 4, 4);
+    x0 = _mm_sll_epi64(_mm_cvtsi32_si128((int)b),
+                       _mm_cvtsi32_si128((int)((r - 4) << 3)));
+    x0 = _mm_xor_si128(_mm_or_si128(x0, _mm_cvtsi32_si128((int)a)),
+                       _mm_cvtsi32_si128((int)crc));
+    return pclmul_reduce96(_mm_sll_epi64(x0,
+                _mm_cvtsi32_si128((int)((8 - r) << 3)))) ^ 0xffffffff;
+}
+#endif
+
 /* Return the CRC of len bytes at buf, starting with crc, as crc32_z() does,
-   for len in PCLMUL_MIN..15. The bytes are placed at the end of an otherwise
-   zero register, with the pre-conditioned CRC exclusive-ored into the first
-   four of them. */
+   for len in PCLMUL_MIN..15, or 8..15 with PCLMUL_TINY. The bytes are placed
+   at the end of an otherwise zero register, with the pre-conditioned CRC
+   exclusive-ored into the first four of them. */
 local PCLMUL_ATTR PCLMUL_NOINLINE uLong crc32_pclmul_short(uLong crc,
         const unsigned char FAR *buf, z_size_t len) {
     __m128i x0, x1;
@@ -1771,7 +1806,7 @@ local PCLMUL_ATTR PCLMUL_NOINLINE uLong crc32_pclmul_short(uLong crc,
 
     crc = (~crc) & 0xffffffff;
     r = (unsigned)len;
-#if PCLMUL_MIN < 8
+#if PCLMUL_MIN < 8 && !defined(PCLMUL_TINY)
     if (r < 8) {
         /* The four to seven bytes, from the first four and the last four
            (overlapping), placed at the top of a 64-bit word, in the first
@@ -2199,8 +2234,13 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 #endif
         {
 #if PCLMUL_MIN < 16
-            if (len < 16)
+            if (len < 16) {
+#ifdef PCLMUL_TINY
+                if (len < 8)
+                    return crc32_pclmul_tiny(crc, buf, len);
+#endif
                 return crc32_pclmul_short(crc, buf, len);
+            }
 #endif
             return crc32_pclmul(crc, buf, len);
         }
