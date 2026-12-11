@@ -182,6 +182,19 @@ check_c_source_compiles(
         }
     "
     HAVE___ATTR__VIS_HIDDEN)
+
+#
+# Check retain attribute is supported
+#
+check_c_source_compiles(
+    "
+        __attribute__((used, retain)) const char foo[] = \"foo\";
+        int main()
+        {
+          return 0;
+        }
+    "
+    HAVE___ATTR__RETAIN)
 unset(CMAKE_REQUIRED_FLAGS)
 
 set(ZLIB_PC ${zlib_BINARY_DIR}/zlib.pc)
@@ -258,6 +271,7 @@ if(ZLIB_BUILD_SHARED)
         PRIVATE ZLIB_BUILD
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
+                $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
                 $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_DEPRECATE>
                 $<$<BOOL:${MSVC}>:_CRT_NONSTDC_NO_DEPRECATE>
         PUBLIC $<$<BOOL:${HAVE_OFF64_T}>:_LARGEFILE64_SOURCE=1>
@@ -314,6 +328,7 @@ if(ZLIB_BUILD_STATIC)
         PRIVATE ZLIB_BUILD
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
+                $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
                 $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_DEPRECATE>
                 $<$<BOOL:${MSVC}>:_CRT_NONSTDC_NO_DEPRECATE>
         PUBLIC $<$<BOOL:${HAVE_OFF64_T}>:_LARGEFILE64_SOURCE=1>

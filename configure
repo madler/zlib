@@ -965,6 +965,23 @@ EOF
   fi
 fi
 
+# check if the retain attribute is supported
+echo >> configure.log
+cat > $test.c <<EOF
+__attribute__((used, retain)) const char foo[] = "foo";
+int main()
+{
+  return 0;
+}
+EOF
+if tryboth $CC -c $CFLAGS $test.c; then
+  CFLAGS="$CFLAGS -DHAVE_RETAIN"
+  SFLAGS="$SFLAGS -DHAVE_RETAIN"
+  echo "Checking for attribute(retain) support... Yes." | tee -a configure.log
+else
+  echo "Checking for attribute(retain) support... No." | tee -a configure.log
+fi
+
 # check for ibm s390x build
 HAVE_S390X=0
 cat > $test.c << EOF

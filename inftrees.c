@@ -22,7 +22,7 @@
 
 #define MAXBITS 15
 
-const char inflate_copyright[] =
+Z_KEEP const char inflate_copyright[] =
    " inflate 1.4.0.1 Copyright 1995-2026 Mark Adler ";
 /*
   If you use the zlib library in a product, an acknowledgment is welcome

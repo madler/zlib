@@ -36,6 +36,23 @@
    define "local" for the non-static meaning of "static", for readability
    (compile with -Dlocal if your debugger can't find static symbols) */
 
+/* Keep the copyright strings in the object files and in linked binaries. */
+#ifdef __has_attribute
+#  if __has_attribute(used)
+#    define Z_KEEP_USED __attribute__((used))
+#  endif
+#endif
+#ifdef HAVE_RETAIN
+#  define Z_KEEP_RETAIN __attribute__((retain))
+#endif
+#ifndef Z_KEEP_USED
+#  define Z_KEEP_USED
+#endif
+#ifndef Z_KEEP_RETAIN
+#  define Z_KEEP_RETAIN
+#endif
+#define Z_KEEP Z_KEEP_USED Z_KEEP_RETAIN
+
 extern const char deflate_copyright[];
 extern const char inflate_copyright[];
 extern const char inflate9_copyright[];
@@ -149,7 +166,7 @@ typedef unsigned long  ulg;
 #  endif
 #endif
 
-extern z_const char * const z_errmsg[10]; /* indexed by 2-zlib_error */
+extern ZLIB_INTERNAL z_const char * const z_errmsg[10];
 /* (size given to avoid silly warnings with Visual C++) */
 
 #define ERR_MSG(err) z_errmsg[(err) < -6 || (err) > 2 ? 9 : 2 - (err)]
