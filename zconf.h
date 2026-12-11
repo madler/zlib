@@ -259,16 +259,12 @@
      typedef unsigned long z_size_t;
 #  endif
 #else
-#  define z_longlong long long
-#  if defined(NO_SIZE_T)
-     typedef unsigned NO_SIZE_T z_size_t;
-#  elif defined(STDC)
+#  ifdef STDC
 #    include <stddef.h>
      typedef size_t z_size_t;
 #  else
      typedef unsigned long z_size_t;
 #  endif
-#  undef z_longlong
 #endif
 
 /* Maximum value for memLevel in deflateInit2 */
