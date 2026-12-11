@@ -318,6 +318,12 @@
   avoids using this code at run time, even if the instructions are present,
   both for testing purposes. Z_PCLMUL_MIN sets the length at which to use this
   code, 5 by default, and no less than 4.
+
+  For x86-64 processors with the 256-bit VPCLMULQDQ instruction and systems
+  that save the ymm registers, longer lengths use it to do two multiplies per
+  instruction, speeding up the calculation by about a factor of two.
+  Z_NO_PCLMUL_WIDE avoids compiling this code. Z_PCLMUL_WIDE_MIN sets the
+  length at which to use it, defaulting to 256.
  */
 #if !defined(Z_NO_PCLMUL) && !defined(MAKECRCH) && \
     (defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || \
@@ -345,6 +351,17 @@
 #      define PCLMUL
 #      define PCLMUL_RT
 #    endif
+#  endif
+#  if defined(PCLMUL) && !defined(Z_NO_PCLMUL_WIDE) && \
+      (defined(__x86_64__) || defined(_M_X64)) && \
+      ((defined(__clang__) && defined(__apple_build_version__) && \
+        __clang_major__ >= 10) || \
+       (defined(__clang__) && !defined(__apple_build_version__) && \
+        __clang_major__ >= 6) || \
+       (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 9) || \
+       (defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1920)) && \
+      (defined(PCLMUL_RT) || (defined(__VPCLMULQDQ__) && defined(__AVX2__)))
+#    define PCLMUL_WIDE
 #  endif
 #endif
 
@@ -1687,6 +1704,24 @@ local const unsigned char pclmul_shift[48] = {
                                  _mm_clmulepi64_si128(x, k, 0x11))
 #define LOAD(p) _mm_loadu_si128(p)
 
+#ifdef PCLMUL_WIDE
+#  ifdef Z_PCLMUL_WIDE_MIN
+#    define PCLMUL_WIDE_MIN Z_PCLMUL_WIDE_MIN
+#  else
+#    define PCLMUL_WIDE_MIN 256
+#  endif
+#  if PCLMUL_WIDE_MIN < 128
+#    error Z_PCLMUL_WIDE_MIN must be at least 128
+#  endif
+#  include <immintrin.h>
+#  if defined(_MSC_VER) && !defined(__clang__)
+#    define PCLMUL_WATTR
+#  else
+#    define PCLMUL_WATTR \
+        __attribute__((target("pclmul,ssse3,avx2,vpclmulqdq")))
+#  endif
+#endif
+
 /* Return the CRC from x0, holding a polynomial of degree less than 96 times
    x^32 in the message's bit order, reducing it modulo p(x): 96 to 64 bits, and
    then the Barrett reduction. */
@@ -1779,6 +1814,92 @@ local PCLMUL_ATTR PCLMUL_NOINLINE uLong crc32_pclmul(uLong crc,
     return pclmul_reduce(x0) ^ 0xffffffff;
 }
 
+#ifdef PCLMUL_WIDE
+#define FOLDY(y, k) \
+    _mm256_xor_si256(_mm256_clmulepi64_epi128(y, k, 0x00), \
+                     _mm256_clmulepi64_epi128(y, k, 0x11))
+#define LOADY(p) _mm256_loadu_si256((const __m256i *)(p))
+
+/* The 1024-bit fold constants, as for pclmul_k[]. */
+local const Z_U8 pclmul_k8[2] = {
+    0x1e88ef372, 0x14a7fe880
+};
+
+/* Return the CRC of len bytes at buf, starting with crc, len >= 128. Use the
+   256-bit VPCLMULQDQ instruction, folding 128 bytes at a time in four ymm
+   registers. */
+local PCLMUL_WATTR PCLMUL_NOINLINE uLong crc32_pclmul_wide(uLong crc,
+        const unsigned char FAR *buf, z_size_t len) {
+    __m256i y0, y1, y2, y3, ky;
+    __m128i x0, x1, x2, x3, k;
+    const __m128i *p;
+    z_size_t n;
+    unsigned r;
+
+    p = (const __m128i *)buf;
+    y0 = _mm256_xor_si256(LOADY(p),
+                          _mm256_set_epi32(0, 0, 0, 0, 0, 0, 0, (int)~crc));
+    y1 = LOADY(p + 2);
+    y2 = LOADY(p + 4);
+    y3 = LOADY(p + 6);
+    p += 8;
+    ky = _mm256_broadcastsi128_si256(LOAD((const __m128i *)pclmul_k8));
+    n = len >> 7;                       /* number of 128-byte groups */
+    while (--n) {
+        y0 = _mm256_xor_si256(FOLDY(y0, ky), LOADY(p));
+        y1 = _mm256_xor_si256(FOLDY(y1, ky), LOADY(p + 2));
+        y2 = _mm256_xor_si256(FOLDY(y2, ky), LOADY(p + 4));
+        y3 = _mm256_xor_si256(FOLDY(y3, ky), LOADY(p + 6));
+        p += 8;
+    }
+
+    /* Fold the first 64 bytes onto the last 64. */
+    ky = _mm256_broadcastsi128_si256(K(4));
+    y0 = _mm256_xor_si256(FOLDY(y0, ky), y2);
+    y1 = _mm256_xor_si256(FOLDY(y1, ky), y3);
+    x0 = _mm256_castsi256_si128(y0);
+    x1 = _mm256_extracti128_si256(y0, 1);
+    x2 = _mm256_castsi256_si128(y1);
+    x3 = _mm256_extracti128_si256(y1, 1);
+    _mm256_zeroupper();
+
+    /* Finish up as in crc32_pclmul(). */
+    r = (unsigned)len & 15;
+    k = K(4);
+    if (len & 64) {
+        x0 = _mm_xor_si128(FOLD(x0, k), LOAD(p));
+        x1 = _mm_xor_si128(FOLD(x1, k), LOAD(p + 1));
+        x2 = _mm_xor_si128(FOLD(x2, k), LOAD(p + 2));
+        x3 = _mm_xor_si128(FOLD(x3, k), LOAD(p + 3));
+        p += 4;
+    }
+    n = (len >> 4) & 3;
+    x0 = _mm_xor_si128(FOLD(x0, K(n + 3)), FOLD(x1, K(n + 2)));
+    x2 = FOLD(x2, K(n + 1));
+    if (n) {
+        x3 = _mm_xor_si128(FOLD(x3, K(n)), LOAD(p + n - 1));
+        if (n > 1) {
+            x1 = FOLD(LOAD(p), K(n - 1));
+            if (n > 2)
+                x1 = _mm_xor_si128(x1, FOLD(LOAD(p + 1), K(1)));
+            x3 = _mm_xor_si128(x3, x1);
+        }
+        p += n;
+    }
+    x0 = _mm_xor_si128(_mm_xor_si128(x0, x2), x3);
+    if (r) {
+        x1 = LOAD((const __m128i *)(pclmul_shift + r));
+        x2 = LOAD((const __m128i *)(pclmul_shift + 16 + r));
+        x3 = _mm_and_si128(LOAD((const __m128i *)
+                                ((const unsigned char FAR *)p + r - 16)),
+                           _mm_cmpgt_epi8(x2, _mm_set1_epi8(-1)));
+        x0 = _mm_xor_si128(FOLD(_mm_shuffle_epi8(x0, x2), K(1)),
+                           _mm_or_si128(_mm_shuffle_epi8(x0, x1), x3));
+    }
+    return pclmul_reduce(x0) ^ 0xffffffff;
+}
+#endif
+
 #if PCLMUL_MIN < 16
 /*
   Separate out the calculation for 4 to 7 bytes in order to relieve register
@@ -1859,27 +1980,71 @@ local atomic_int pclmul_known;
         atomic_load_explicit(&pclmul_known, memory_order_relaxed)
 #    define PCLMUL_SET(v) \
         atomic_store_explicit(&pclmul_known, v, memory_order_relaxed)
+#    ifdef PCLMUL_WIDE
+local atomic_int pclmul_wide;
+#      define PCLMUL_GET_WIDE() \
+        atomic_load_explicit(&pclmul_wide, memory_order_relaxed)
+#      define PCLMUL_SET_WIDE(v) \
+        atomic_store_explicit(&pclmul_wide, v, memory_order_relaxed)
+#    endif
 #  elif PCLMUL_ATOMIC == 2
 local int pclmul_known;
 #    define PCLMUL_GET() __atomic_load_n(&pclmul_known, __ATOMIC_RELAXED)
 #    define PCLMUL_SET(v) __atomic_store_n(&pclmul_known, v, __ATOMIC_RELAXED)
+#    ifdef PCLMUL_WIDE
+local int pclmul_wide;
+#      define PCLMUL_GET_WIDE() __atomic_load_n(&pclmul_wide, __ATOMIC_RELAXED)
+#      define PCLMUL_SET_WIDE(v) \
+        __atomic_store_n(&pclmul_wide, v, __ATOMIC_RELAXED)
+#    endif
 #  else
 local volatile long pclmul_known;
 #    define PCLMUL_GET() ((int)pclmul_known)
 #    define PCLMUL_SET(v) (pclmul_known = (v))
+#    ifdef PCLMUL_WIDE
+local volatile long pclmul_wide;
+#      define PCLMUL_GET_WIDE() ((int)pclmul_wide)
+#      define PCLMUL_SET_WIDE(v) (pclmul_wide = (v))
+#    endif
 #  endif
 
-/* Return true if cpuid reports PCLMULQDQ and SSSE3. */
+/* Return 0 if cpuid does not report PCLMULQDQ and SSSE3, 1 if it does, and
+   (PCLMUL_WIDE) 2 if it also reports VPCLMULQDQ and AVX2 with the ymm
+   registers saved by the system (OSXSAVE, AVX, and XCR0 bits 1 and 2). */
 local int pclmul_ask(void) {
 #if defined(_MSC_VER) && !defined(__clang__)
     int info[4];
 
     __cpuid(info, 1);
-    return (info[2] & 0x202) == 0x202;
+    if ((info[2] & 0x202) != 0x202)
+        return 0;
+#  ifdef PCLMUL_WIDE
+    if ((info[2] & 0x18000000) == 0x18000000 && (_xgetbv(0) & 6) == 6) {
+        __cpuid(info, 0);
+        if (info[0] >= 7) {
+            __cpuidex(info, 7, 0);
+            if ((info[1] & 0x20) && (info[2] & 0x400))
+                return 2;
+        }
+    }
+#  endif
+    return 1;
 #else
     unsigned a, b, c, d;
 
-    return __get_cpuid(1, &a, &b, &c, &d) && (c & 0x202) == 0x202;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || (c & 0x202) != 0x202)
+        return 0;
+#  ifdef PCLMUL_WIDE
+    if ((c & 0x18000000) == 0x18000000) {
+        unsigned lo, hi;
+
+        __asm__ __volatile__("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        if ((lo & 6) == 6 && __get_cpuid_count(7, 0, &a, &b, &c, &d) &&
+            (b & 0x20) && (c & 0x400))
+            return 2;
+    }
+#  endif
+    return 1;
 #endif
 }
 
@@ -1888,11 +2053,17 @@ local int pclmul_ask(void) {
 local void pclmul_learn(void) {
     int known;
 
-    known = pclmul_ask() ? 2 : 1;
+    known = pclmul_ask();
 #  ifdef Z_TEST_PCLMUL_ABSENT
-    known = 1;
+    known = 0;
 #  endif
-    PCLMUL_SET(known);
+#  ifdef PCLMUL_WIDE
+    /* pclmul_wide is 1 if the ymm code can be used. It is set first, but
+       another thread may still see pclmul_known set before it, and so use
+       the 128-bit code for a while, which is fine. */
+    PCLMUL_SET_WIDE(known == 2);
+#  endif
+    PCLMUL_SET(known ? 2 : 1);
 }
 
 /* The first call to crc32_z(), while the answer is unknown: learn it, and
@@ -2271,6 +2442,14 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
                     PCLMUL_TAIL return crc32_pclmul_tiny(crc, buf, len);
 #endif
                 PCLMUL_TAIL return crc32_pclmul_short(crc, buf, len);
+            }
+#endif
+#ifdef PCLMUL_WIDE
+            if (len >= PCLMUL_WIDE_MIN) {
+#  ifdef PCLMUL_RT
+                if (PCLMUL_GET_WIDE())
+#  endif
+                    PCLMUL_TAIL return crc32_pclmul_wide(crc, buf, len);
             }
 #endif
             PCLMUL_TAIL return crc32_pclmul(crc, buf, len);

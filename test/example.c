@@ -519,12 +519,13 @@ static void check_value(const char *what, uLong got, uLong want,
 
 /* ===========================================================================
  * Test crc32() and crc32_z() against a bit-at-a-time CRC, for every length
- * to 600 at every offset from 0 to 15, which covers the short-length paths
- * and the alignment and word-at-a-time steps of every method, and around the
- * lengths where the methods change, including the three-way batches of the
- * ARM CRC32 instructions at multiples of three times the batch sizes, at a
- * few offsets. Also check computing a CRC in pieces, crc32_combine(), and
- * crc32_combine_gen() with crc32_combine_op().
+ * to 600 at every offset from 0 to 15, which covers the short-length paths,
+ * the x86 PCLMULQDQ and ymm length changes at 16, 64, and 256, the alignment
+ * and word-at-a-time steps of every method, and around the lengths where the
+ * methods change, including the three-way batches of the ARM instructions at
+ * multiples of three times the batch sizes, at a few offsets. Also check
+ * computing a CRC in pieces, crc32_combine(), and crc32_combine_gen() with
+ * crc32_combine_op().
  */
 #define CRC_POLY 0xedb88320
 #define CRC_MAX ((z_size_t)1 << 20)
