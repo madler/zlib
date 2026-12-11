@@ -23,6 +23,7 @@ option(ZLIB_BUILD_TESTING "Enable Zlib Examples as tests" ON)
 option(ZLIB_BUILD_SHARED "Enable building zlib shared library" ON)
 option(ZLIB_BUILD_STATIC "Enable building zlib static library" ON)
 option(ZLIB_INSTALL "Enable installation of zlib" ON)
+option(ZLIB_ENABLE_FORTIFY "Enable default source fortification on glibc" ON)
 set(ZLIB_PREFIX "" CACHE STRING
     "prefix for all types and library functions, see zconf.h.in")
 mark_as_advanced(ZLIB_PREFIX)
@@ -360,6 +361,29 @@ if(ZLIB_BUILD_STATIC)
     endif(NOT DEFINED CMAKE_POSITION_INDEPENDENT_CODE)
 
 endif(ZLIB_BUILD_STATIC)
+
+if(ZLIB_ENABLE_FORTIFY
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    check_c_source_compiles(
+        "
+        #include <features.h>
+        #ifndef __GLIBC__
+        #error glibc is required
+        #endif
+        int main(void) { return 0; }
+        "
+        ZLIB_HAVE_GLIBC)
+    if(ZLIB_HAVE_GLIBC)
+        foreach(zlib_target IN ITEMS zlib zlibstatic)
+            if(TARGET ${zlib_target})
+                target_compile_options(
+                    ${zlib_target} PRIVATE
+                    "SHELL:-include \"${zlib_SOURCE_DIR}/zfortify.h\"")
+            endif()
+        endforeach()
+    endif()
+endif()
 
 if(ZLIB_INSTALL)
     if(ZLIB_BUILD_SHARED)
