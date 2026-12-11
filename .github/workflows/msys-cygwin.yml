@@ -35,6 +35,7 @@ jobs:
         pacboy: >-
           toolchain:p
           cmake:p
+          bzip2:p
     - name: Configure
       if: matrix.sys != 'clang64'
       run: |
