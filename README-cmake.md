@@ -17,6 +17,13 @@ Every option is list below (excluding the cmake-standard options), they can be s
 
     ZLIB_BUILD_STATIC=ON -- Enable building zlib static library
 
+    ZLIB_CONST=OFF -- Use const-qualified input buffers and error messages
+
+Enable this option for the equivalent of `./configure --const`. The shared and
+static CMake targets also pass the `ZLIB_CONST` definition to consumers.
+Consumers that do not use these targets can define `ZLIB_CONST` before
+including `zlib.h` to use the same declarations.
+
     ZLIB_BUILD_MINIZIP=ON -- Enable building libminizip contrib library
 
 If this option is turned on, additional options are available from minizip (see below)
