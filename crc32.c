@@ -365,6 +365,42 @@
 #  endif
 #endif
 
+/*
+  On 64-bit RISC-V, compute the CRC-32 using carry-less multiply instructions.
+  This code is used if the compiler is targeting them, i.e. __riscv_zbc or
+  __riscv_zbkc is defined, or if, on Linux only, the riscv_hwprobe system call
+  affirms their availability. Lock-free atomics are required to save the
+  answer. Z_NO_ZBC avoids compiling this code, and Z_TEST_ZBC_ABSENT avoids
+  using this code at run time, even if the instructions are present, both for
+  testing purposes. Z_ZBC_MIN sets the length at which to use this code, 4 by
+  default, and no less than 4. Z_ZBC_FOUR sets the length at which to fold four
+  registers at once instead of one, 256 by default, and no less than 64.
+  Z_TEST_ZBC_SLOW uses this code as if misaligned loads are slow, for testing.
+ */
+#if !defined(Z_NO_ZBC) && !defined(MAKECRCH) && defined(__riscv) && \
+    defined(__riscv_xlen) && __riscv_xlen == 64 && defined(Z_U8) && \
+    (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#  if defined(__riscv_zbc) || defined(__riscv_zbkc)
+#    define ZBC
+#  elif defined(Z_HWPROBE)
+#    if defined(__STDC__) && defined(__STDC_VERSION__) && \
+        __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#      include <stdatomic.h>
+#      if ATOMIC_INT_LOCK_FREE == 2
+#        define ZBC_ATOMIC 1
+#      endif
+#    elif defined(__GCC_ATOMIC_INT_LOCK_FREE) && \
+          __GCC_ATOMIC_INT_LOCK_FREE == 2
+#      define ZBC_ATOMIC 2
+#    endif
+#    ifdef ZBC_ATOMIC
+#      define ZBC
+#      define ZBC_RT
+#    endif
+#  endif
+#endif
+
 #if defined(W) && (!defined(ARMCRC32) || defined(ARMCRC32_RT) || \
                    defined(DYNAMIC_CRC_TABLE))
 /*
@@ -2078,6 +2114,356 @@ local PCLMUL_NOINLINE uLong crc32_first(uLong crc,
 
 #endif /* PCLMUL */
 
+#ifdef ZBC
+/* =========================================================================
+ * CRC-32 using the RISC-V Zbc or Zbkc carry-less multiply instructions.
+ */
+#define ZBC_NOINLINE __attribute__((noinline))
+#define ZBC_INLINE __inline__ __attribute__((always_inline))
+
+#ifdef Z_ZBC_MIN
+#  define ZBC_MIN Z_ZBC_MIN
+#else
+#  define ZBC_MIN 4
+#endif
+#if ZBC_MIN < 4
+#  error Z_ZBC_MIN must be at least 4
+#endif
+#ifdef Z_ZBC_FOUR
+#  define ZBC_FOUR Z_ZBC_FOUR
+#else
+#  define ZBC_FOUR 256
+#endif
+#if ZBC_FOUR < 64
+#  error Z_ZBC_FOUR must be at least 64
+#endif
+
+/* Return the low and high 64 bits of the carry-less product of a and b.
+   The use of .insn is for portability to assemblers unaware of the
+   instructions. They are volatile to keep them in the order written, lest they
+   get reordered slowing down the loop, which the compilers are wont to do. */
+local Z_U8 zbc_lo(Z_U8 a, Z_U8 b) {
+    Z_U8 p;
+    __asm__ __volatile__(".insn r 0x33, 1, 5, %0, %1, %2"
+                         : "=r"(p) : "r"(a), "r"(b));
+    return p;
+}
+local Z_U8 zbc_hi(Z_U8 a, Z_U8 b) {
+    Z_U8 p;
+    __asm__ __volatile__(".insn r 0x33, 3, 5, %0, %1, %2"
+                         : "=r"(p) : "r"(a), "r"(b));
+    return p;
+}
+
+/* Eight and four bytes at p, from any address, with one load instruction
+   each. These are used only where the system reports that misaligned loads
+   are fast, since elsewhere such loads may be trapped and emulated. The
+   structures give the "m" operands the sizes of the loads. */
+typedef struct { unsigned char b[8]; } zbc_8;
+typedef struct { unsigned char b[4]; } zbc_4;
+local Z_U8 zbc_ld(const unsigned char FAR *p) {
+    Z_U8 w;
+    __asm__("ld %0, %1" : "=r"(w) : "m"(*(const zbc_8 FAR *)p));
+    return w;
+}
+local Z_U8 zbc_lwu(const unsigned char FAR *p) {
+    Z_U8 w;
+    __asm__("lwu %0, %1" : "=r"(w) : "m"(*(const zbc_4 FAR *)p));
+    return w;
+}
+
+/* Return the n bytes at buf as a little-endian word, n in 1..8. */
+local Z_U8 zbc_bytes(const unsigned char FAR *buf, unsigned n) {
+    Z_U8 w;
+    w = 0;
+    while (n) {
+        n--;
+        w = (w << 8) | buf[n];
+    }
+    return w;
+}
+
+/*
+  The message is a sequence of 64-bit words, each word being eight bytes of the
+  message in little-endian order. Each 128-bit register holds a pair of words,
+  L and H, which is the polynomial L x^64 + H. The polynomial is advanced by d
+  bits, and then exclusive-or'ed with the next d bits of the message.
+
+  Four such 128-bit registers are running at once, each folded forward 512
+  bits, for 64 input bytes total per loop. When there are less than 64 bytes
+  left, the first three 128-bit registers are folded onto the last. Remaining
+  full 64-bit input words are folded into that one register.
+
+  Words are loaded from eight-byte aligned addresses, with an initial 0 to
+  7 bytes and final 0 to 7 bytes folded in to the initial and final 128-bit
+  register.
+
+  The final value in the 128-bit register is multiplied by x^32 modulo p(x) for
+  the CRC, 128 to 96 bits, 96 to 64 bits, and a Barrett reduction.
+ */
+
+/* (x^n modulo p(x), bit-reversed) << 1, for n = 128 d + 32 and 128 d - 32,
+   folding by d = 1..4 times 128 bits, then n = 64, mu = x^64 / p(x),
+   bit-reversed, and p(x) bit-reversed (both 33 bits). The second constant
+   for 128 bits is for n = 96. */
+local const Z_U8 zbc_k[11] = {
+    0x1751997d0, 0x0ccaa009e,       /* 128 bits */
+    0x0f1da05aa, 0x15a546366,       /* 256 bits */
+    0x03db1ecdc, 0x174359406,       /* 384 bits */
+    0x154442bd4, 0x1c6e41596,       /* 512 bits */
+    0x163cd6124, 0x1f7011641,       /* x^64, mu */
+    0x1db710641                     /* p(x) */
+};
+#define ZBC_X96 zbc_k[1]
+
+/* Return the CRC of the register l, h, as described above. */
+local z_crc_t zbc_reduce(Z_U8 l, Z_U8 h) {
+    Z_U8 a, b;
+    a = zbc_lo(l, ZBC_X96) ^ h;             /* 128 to 96 bits */
+    b = zbc_hi(l, ZBC_X96);
+    a = zbc_lo(a & 0xffffffff, zbc_k[8]) ^ ((a >> 32) | (b << 32));
+    b = zbc_lo(a & 0xffffffff, zbc_k[9]);   /* Barrett */
+    b = zbc_lo(b & 0xffffffff, zbc_k[10]);
+    return (z_crc_t)((a ^ b) >> 32);
+}
+
+/* Fold the register x, y forward by the constants k and j, and exclusive-or
+   the two words at p, the products of y first. */
+#define ZBC_FOLD(x, y, p) \
+    do { \
+        Z_U8 a_, b_, c_, d_; \
+        c_ = zbc_lo(y, j); \
+        d_ = zbc_hi(y, j); \
+        a_ = zbc_lo(x, k); \
+        b_ = zbc_hi(x, k); \
+        x = a_ ^ c_ ^ (p)[0]; \
+        y = b_ ^ d_ ^ (p)[1]; \
+    } while (0)
+
+/* Return the CRC of len bytes at buf, starting with crc, len >= 16. fast is
+   true if misaligned loads are fast, and four is true to use four registers
+   (len >= ZBC_FOUR). */
+local ZBC_INLINE uLong zbc_long(uLong crc, const unsigned char FAR *buf,
+                                z_size_t len, int fast, int four) {
+    Z_U8 c, s, x0, y0, x1, y1, x2, y2, x3, y3, k, j;
+    const Z_U8 FAR *p;
+    z_size_t n;
+    unsigned r;
+
+    /* Get the first word, and any bytes before the first aligned word. */
+    c = (~crc) & 0xffffffff;
+    r = (unsigned)(0 - (z_size_t)buf) & 7;
+    if (r) {
+        x0 = ((fast ? zbc_ld(buf) : zbc_bytes(buf, r)) ^ c) << (64 - 8 * r);
+        s = c >> (8 * r);
+        buf += r;
+        len -= r;
+        p = (const Z_U8 FAR *)buf;
+    }
+    else {
+        p = (const Z_U8 FAR *)buf;
+        x0 = *p++ ^ c;
+        s = 0;
+        len -= 8;
+    }
+    y0 = *p++ ^ s;
+    n = (len >> 3) - 1;                 /* aligned words remaining */
+    r = (unsigned)len & 7;              /* bytes after the last word */
+
+    if (four && n >= 6) {
+        /* Fold four registers at a time. */
+        x1 = p[0];
+        y1 = p[1];
+        x2 = p[2];
+        y2 = p[3];
+        x3 = p[4];
+        y3 = p[5];
+        p += 6;
+        n -= 6;
+        k = zbc_k[6];
+        j = zbc_k[7];
+        while (n >= 8) {
+            Z_U8 a0, b0, c0, d0, a1, b1, c1, d1, a2, b2, c2, d2, a3, b3, c3,
+                d3;
+            a0 = zbc_lo(x0, k);
+            b0 = zbc_hi(x0, k);
+            c0 = zbc_lo(y0, j);
+            d0 = zbc_hi(y0, j);
+            a1 = zbc_lo(x1, k);
+            b1 = zbc_hi(x1, k);
+            c1 = zbc_lo(y1, j);
+            d1 = zbc_hi(y1, j);
+            a2 = zbc_lo(x2, k);
+            b2 = zbc_hi(x2, k);
+            c2 = zbc_lo(y2, j);
+            d2 = zbc_hi(y2, j);
+            a3 = zbc_lo(x3, k);
+            b3 = zbc_hi(x3, k);
+            c3 = zbc_lo(y3, j);
+            d3 = zbc_hi(y3, j);
+            x0 = a0 ^ c0 ^ p[0];
+            y0 = b0 ^ d0 ^ p[1];
+            x1 = a1 ^ c1 ^ p[2];
+            y1 = b1 ^ d1 ^ p[3];
+            x2 = a2 ^ c2 ^ p[4];
+            y2 = b2 ^ d2 ^ p[5];
+            x3 = a3 ^ c3 ^ p[6];
+            y3 = b3 ^ d3 ^ p[7];
+            p += 8;
+            n -= 8;
+        }
+
+        /* Fold the first three registers onto the last. */
+        {
+            Z_U8 a0, b0, c0, d0, a1, b1, c1, d1, a2, b2, c2, d2;
+            a0 = zbc_lo(x0, zbc_k[4]);
+            b0 = zbc_hi(x0, zbc_k[4]);
+            c0 = zbc_lo(y0, zbc_k[5]);
+            d0 = zbc_hi(y0, zbc_k[5]);
+            a1 = zbc_lo(x1, zbc_k[2]);
+            b1 = zbc_hi(x1, zbc_k[2]);
+            c1 = zbc_lo(y1, zbc_k[3]);
+            d1 = zbc_hi(y1, zbc_k[3]);
+            a2 = zbc_lo(x2, zbc_k[0]);
+            b2 = zbc_hi(x2, zbc_k[0]);
+            c2 = zbc_lo(y2, zbc_k[1]);
+            d2 = zbc_hi(y2, zbc_k[1]);
+            x0 = a0 ^ c0 ^ a1 ^ c1 ^ a2 ^ c2 ^ x3;
+            y0 = b0 ^ d0 ^ b1 ^ d1 ^ b2 ^ d2 ^ y3;
+        }
+    }
+
+    /* Fold one register 128 bits at a time. */
+    k = zbc_k[0];
+    j = zbc_k[1];
+    while (n >= 2) {
+        ZBC_FOLD(x0, y0, p);
+        p += 2;
+        n -= 2;
+    }
+
+    /* Bring in the last word. */
+    if (n) {
+        k = zbc_lo(x0, ZBC_X96);
+        j = zbc_hi(x0, ZBC_X96);
+        x0 = y0 ^ k;
+        y0 = *p++ ^ j;
+    }
+
+    /* Bring in the last r bytes by shifting the register down. */
+    if (r) {
+        s = fast ? zbc_ld((const unsigned char FAR *)p + r - 8) >>
+                   (64 - 8 * r) :
+                   zbc_bytes((const unsigned char FAR *)p, r);
+        r <<= 3;
+        c = x0 << (64 - r);
+        x0 = (x0 >> r) | (y0 << (64 - r));
+        y0 = (y0 >> r) | (s << (64 - r));
+        x0 ^= zbc_lo(c, ZBC_X96);
+        y0 ^= zbc_hi(c, ZBC_X96);
+    }
+    return zbc_reduce(x0, y0) ^ 0xffffffff;
+}
+
+/* Return the CRC of len bytes at buf, starting with crc, for len <= 15. */
+local ZBC_INLINE uLong zbc_short(uLong crc, const unsigned char FAR *buf,
+                                 z_size_t len, int fast) {
+    Z_U8 x, y;
+    unsigned r;
+
+    if (len < 8) {
+        r = (unsigned)len << 3;
+        y = (zbc_lwu(buf) | (zbc_lwu(buf + len - 4) << (r - 32))) ^
+            ((~crc) & 0xffffffff);
+        return zbc_reduce(0, y << (64 - r)) ^ 0xffffffff;
+    }
+    x = (fast ? zbc_ld(buf) : zbc_bytes(buf, 8)) ^ ((~crc) & 0xffffffff);
+    r = (unsigned)len - 8;
+    if (r == 0)
+        return zbc_reduce(0, x) ^ 0xffffffff;
+    y = fast ? zbc_ld(buf + len - 8) >> (64 - 8 * r) : zbc_bytes(buf + 8, r);
+    r <<= 3;
+    return zbc_reduce(x << (64 - r), (x >> r) | (y << (64 - r))) ^ 0xffffffff;
+}
+
+/* zbc_long() and zbc_short() for fast and slow misaligned loads, and
+   zbc_long() with and without four registers. */
+local ZBC_NOINLINE uLong crc32_zbc_fast(uLong crc,
+                                        const unsigned char FAR *buf,
+                                        z_size_t len) {
+    return zbc_long(crc, buf, len, 1, 0);
+}
+local ZBC_NOINLINE uLong crc32_zbc_fast4(uLong crc,
+                                         const unsigned char FAR *buf,
+                                         z_size_t len) {
+    return zbc_long(crc, buf, len, 1, 1);
+}
+local ZBC_NOINLINE uLong crc32_zbc_slow(uLong crc,
+                                        const unsigned char FAR *buf,
+                                        z_size_t len) {
+    return zbc_long(crc, buf, len, 0, 0);
+}
+local ZBC_NOINLINE uLong crc32_zbc_slow4(uLong crc,
+                                         const unsigned char FAR *buf,
+                                         z_size_t len) {
+    return zbc_long(crc, buf, len, 0, 1);
+}
+local ZBC_NOINLINE uLong crc32_zbc_short_fast(uLong crc,
+                                              const unsigned char FAR *buf,
+                                              z_size_t len) {
+    return zbc_short(crc, buf, len, 1);
+}
+local ZBC_NOINLINE uLong crc32_zbc_short_slow(uLong crc,
+                                              const unsigned char FAR *buf,
+                                              z_size_t len) {
+    return zbc_short(crc, buf, len, 0);
+}
+
+/*
+  zbc_known is 0 if it is not known yet, 1 if the instructions are absent,
+  2 if they are present, and 3 if they are present and misaligned loads are
+  fast. Without a run-time check, it is 2 or 3 depending on whether the
+  compiler says that misaligned loads are fast.
+ */
+#ifdef ZBC_RT
+#  if ZBC_ATOMIC == 1
+local atomic_int zbc_known;
+#    define ZBC_GET() atomic_load_explicit(&zbc_known, memory_order_relaxed)
+#    define ZBC_SET(v) \
+        atomic_store_explicit(&zbc_known, v, memory_order_relaxed)
+#  else
+local int zbc_known;
+#    define ZBC_GET() __atomic_load_n(&zbc_known, __ATOMIC_RELAXED)
+#    define ZBC_SET(v) __atomic_store_n(&zbc_known, v, __ATOMIC_RELAXED)
+#  endif
+/* Ask the system whether the Zbc or Zbkc instructions are present and whether
+   misaligned loads are fast. Save the answer. */
+local void zbc_learn(void) {
+    int known;
+    known = z_hwprobe(4) & 0x280 ? 2 : 1;
+#  ifdef Z_TEST_ZBC_ABSENT
+    known = 1;
+#  endif
+#  ifndef Z_TEST_ZBC_SLOW
+    if (known == 2 && (z_hwprobe(5) & 7) == 3)
+        known = 3;
+#  endif
+    ZBC_SET(known);
+}
+/* The first call to crc32_z(), while the answer is unknown: learn it, and
+   then make the call again. */
+local ZBC_NOINLINE uLong crc32_first(uLong crc, const unsigned char FAR *buf,
+                                     z_size_t len) {
+    zbc_learn();
+    return crc32_z(crc, buf, len);
+}
+#elif defined(__riscv_misaligned_fast) && !defined(Z_TEST_ZBC_SLOW)
+#  define ZBC_GET() 3
+#else
+#  define ZBC_GET() 2
+#endif
+#endif /* ZBC */
+
 /* ========================================================================= */
 #ifdef ARMCRC32_RT
 local uLong crc32_soft(uLong crc, const unsigned char FAR *buf,
@@ -2088,6 +2474,11 @@ local uLong crc32_soft(uLong crc, const unsigned char FAR *buf,
 local PCLMUL_NOINLINE uLong crc32_soft(uLong crc,
                                        const unsigned char FAR *buf,
                                        z_size_t len) {
+#elif defined(ZBC)
+/* Not inlined into crc32_z(), so that its saving and restoring of registers
+   is not paid by the calls that use Zbc or Zbkc. */
+local ZBC_NOINLINE uLong crc32_soft(uLong crc, const unsigned char FAR *buf,
+                                    z_size_t len) {
 #else
 uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 #endif
@@ -2459,6 +2850,46 @@ uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
 }
 #endif /* PCLMUL */
 
+#ifdef ZBC
+/* ========================================================================= */
+uLong ZEXPORT crc32_z(uLong crc, const unsigned char FAR *buf, z_size_t len) {
+#ifndef DYNAMIC_CRC_TABLE
+    if (len <= 4) {
+        if (buf == Z_NULL)
+            return 0;
+        crc = (~crc) & 0xffffffff;
+        while (len--)
+            crc = (crc >> 8) ^ crc_table[(crc ^ *buf++) & 0xff];
+        return crc ^ 0xffffffff;
+    }
+#endif
+    if (len >= ZBC_MIN && buf != Z_NULL) {
+        int known;
+
+        known = ZBC_GET();
+#ifdef ZBC_RT
+        if (known == 0)
+            return crc32_first(crc, buf, len);
+#endif
+        if (known == 3) {
+            if (len < 16)
+                return crc32_zbc_short_fast(crc, buf, len);
+            if (len < ZBC_FOUR)
+                return crc32_zbc_fast(crc, buf, len);
+            return crc32_zbc_fast4(crc, buf, len);
+        }
+        if (known == 2 && len >= 8) {
+            if (len < 16)
+                return crc32_zbc_short_slow(crc, buf, len);
+            if (len < ZBC_FOUR)
+                return crc32_zbc_slow(crc, buf, len);
+            return crc32_zbc_slow4(crc, buf, len);
+        }
+    }
+    return crc32_soft(crc, buf, len);
+}
+#endif /* ZBC */
+
 /* ========================================================================= */
 uLong ZEXPORT crc32(uLong crc, const unsigned char FAR *buf, uInt len) {
     #ifdef HAVE_S390X_VX
@@ -2505,7 +2936,7 @@ uLong ZEXPORT crc32_combine(uLong crc1, uLong crc2, z_off_t len2) {
  * zlibCompileFlags().
  */
 int ZLIB_INTERNAL crc32_hw_built(void) {
-#if defined(ARMCRC32) || defined(PCLMUL)
+#if defined(ARMCRC32) || defined(PCLMUL) || defined(ZBC)
     return 1;
 #else
     return 0;

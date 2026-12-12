@@ -167,6 +167,34 @@ unsigned long ZLIB_INTERNAL z_hwcap(int hwcap2) {
 }
 #endif
 
+#ifdef Z_HWPROBE
+/* Return the value of key from the Linux riscv_hwprobe system call (258) for
+   all processors, or 0 on failure. */
+unsigned long ZLIB_INTERNAL z_hwprobe(long key) {
+    long pair[2];               /* struct riscv_hwprobe: key, value */
+    register long a0 __asm__("a0");
+    register long a1 __asm__("a1");
+    register long a2 __asm__("a2");
+    register long a3 __asm__("a3");
+    register long a4 __asm__("a4");
+    register long a7 __asm__("a7");
+
+    pair[0] = key;
+    pair[1] = 0;
+    a0 = (long)pair;
+    a1 = 1;                     /* one pair */
+    a2 = 0;                     /* all processors */
+    a3 = 0;
+    a4 = 0;                     /* flags */
+    a7 = 258;                   /* __NR_riscv_hwprobe */
+    __asm__ __volatile__("ecall"
+                         : "+r"(a0)
+                         : "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a7)
+                         : "memory");
+    return a0 == 0 && pair[0] == key ? (unsigned long)pair[1] : 0;
+}
+#endif
+
 #ifdef ZLIB_DEBUG
 #include <stdlib.h>
 #  ifndef verbose

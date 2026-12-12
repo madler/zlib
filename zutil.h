@@ -403,6 +403,13 @@ int ZLIB_INTERNAL crc32_hw_built(void);
 #  endif
 #endif
 
+/* Define Z_HWPROBE on 64-bit RISC-V Linux. */
+#if defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && \
+    defined(__linux__) && (defined(__GNUC__) || defined(__clang__))
+#  define Z_HWPROBE
+   unsigned long ZLIB_INTERNAL z_hwprobe(long key);
+#endif
+
 #ifdef Z_ONCE
 /*
   Create a local z_once() function depending on the availability of atomics.
