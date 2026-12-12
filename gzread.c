@@ -651,7 +651,14 @@ char * ZEXPORT gzgets(gzFile file, char *buf, int len) {
         if (state->x.have == 0 && gz_fetch(state) == -1 &&
                 state->x.have == 0)
             break;                      /* error, and nothing left to return */
-        if (state->x.have == 0) {       /* end of file */
+        if (state->x.have == 0) {       /* end of file or stalled */
+            if (state->again) {
+                /* non-blocking input stalled -- if nothing was read, let
+                   the application know that this isn't end of file */
+                if (buf == str)
+                    gz_error(state, Z_ERRNO, zstrerror());
+                break;
+            }
             state->past = 1;            /* read past end */
             break;                      /* return what we have */
         }
