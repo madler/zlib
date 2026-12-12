@@ -23,6 +23,10 @@ If this option is turned on, additional options are available from minizip (see 
 
     ZLIB_INSTALL=ON -- Enable installation of zlib
 
+    ZLIB_ENABLE_FORTIFY=ON -- Use _FORTIFY_SOURCE=2 on optimized glibc builds
+
+This setting leaves a toolchain-provided _FORTIFY_SOURCE value in place.
+
     ZLIB_PREFIX=OFF -- prefix for all types and library functions, see zconf.h.in
 
 This option is only on windows available and may/will be turned off and removed somewhen in the future.
