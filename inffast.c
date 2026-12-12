@@ -226,9 +226,7 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     unsigned whave;             /* valid bytes in the window */
     unsigned wnext;             /* window write index */
     unsigned char FAR *window;  /* allocated sliding window, if wsize != 0 */
-#if Z_INFLATE_FETCH != 8
     int back;                   /* decoding into the window: inflateBack() */
-#endif
     unsigned long hold;         /* local strm->hold */
     unsigned bits;              /* local strm->bits */
     code const FAR *lcode;      /* local strm->lencode */
@@ -266,11 +264,9 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     whave = state->whave;
     wnext = state->wnext;
     window = state->window;
-#if Z_INFLATE_FETCH != 8
-    /* For inflateBack(), only use the loop at the end, which does not write
-       past the end of the copy. */
+    /* Detect inflateBack(), which decodes directly into the window, so only
+       use the loop at the end and reject distances past the window size. */
     back = window != Z_NULL && out + strm->avail_out == window + wsize;
-#endif
     hold = state->hold;
     bits = state->bits;
     lcode = state->lencode;
@@ -684,7 +680,7 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
                 op = (unsigned)(out - beg);     /* max distance in output */
                 if (dist > op) {                /* see if copy from window */
                     op = dist - op;             /* distance back in window */
-                    if (op > whave) {
+                    if (op > whave || (back && dist > wsize)) {
                         if (state->sane) {
                             strm->msg = (z_const char *)
                                 "invalid distance too far back";

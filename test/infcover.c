@@ -507,6 +507,377 @@ local void cover_back(void)
     fputs("inflateBack built-in memory routines\n", stderr);
 }
 
+/* helpers for inflateBack() small-window distance boundary regression tests */
+struct back_in_ctx {
+    z_const unsigned char *data;
+    unsigned len;
+    unsigned pos;
+    unsigned chunk;
+};
+
+struct back_out_ctx {
+    unsigned char *buf;
+    unsigned cap;
+    unsigned len;
+};
+
+local unsigned back_test_in(void *desc, unsigned char z_const **buf)
+{
+    struct back_in_ctx *ctx = desc;
+    unsigned give = ctx->len - ctx->pos;
+
+    if (give == 0) {
+        *buf = Z_NULL;
+        return 0;
+    }
+    if (ctx->chunk && give > ctx->chunk)
+        give = ctx->chunk;
+    *buf = ctx->data + ctx->pos;
+    ctx->pos += give;
+    return give;
+}
+
+local int back_test_out(void *desc, unsigned char *buf, unsigned len)
+{
+    struct back_out_ctx *ctx = desc;
+
+    if (len > ctx->cap - ctx->len)
+        return 1;
+    memcpy(ctx->buf + ctx->len, buf, len);
+    ctx->len += len;
+    return 0;
+}
+
+/* build a deterministic raw deflate stream with a 258-byte match at offset
+   match_pos referencing distance dist (deflated with a 32K window) */
+local unsigned make_match_stream(unsigned char *plain, unsigned total,
+                                 unsigned match_pos, unsigned dist,
+                                 unsigned char *comp, unsigned comp_cap)
+{
+    unsigned i;
+    unsigned long seed = 0x13579bdfUL;
+    z_stream ds;
+    int ret;
+    unsigned clen;
+
+    for (i = 0; i < total; i++) {
+        seed = seed * 1103515245UL + 12345UL;
+        plain[i] = (unsigned char)((seed >> 16) & 0xff);
+    }
+    memcpy(plain + match_pos, plain + match_pos - dist, 258);
+
+    memset(&ds, 0, sizeof(ds));
+    ret = deflateInit2(&ds, 9, Z_DEFLATED, -15, 9, Z_DEFAULT_STRATEGY);
+    if (ret != Z_OK) {
+        fprintf(stderr, "FAIL: deflateInit2 returned %d\n", ret);
+        exit(1);
+    }
+    ds.next_in = plain;
+    ds.avail_in = total;
+    ds.next_out = comp;
+    ds.avail_out = comp_cap;
+    ret = deflate(&ds, Z_FINISH);
+    if (ret != Z_STREAM_END) {
+        fprintf(stderr, "FAIL: deflate returned %d\n", ret);
+        exit(1);
+    }
+    clen = comp_cap - ds.avail_out;
+    ret = deflateEnd(&ds);
+    if (ret != Z_OK) {
+        fprintf(stderr, "FAIL: deflateEnd returned %d\n", ret);
+        exit(1);
+    }
+    return clen;
+}
+
+local int run_inflateback_case(z_const unsigned char *comp, unsigned clen,
+                               int wbits, unsigned in_chunk,
+                               unsigned char *out_buf, unsigned out_cap,
+                               unsigned *out_len, const char **msg_out)
+{
+    z_stream strm;
+    unsigned char *win;
+    struct back_in_ctx in_ctx;
+    struct back_out_ctx out_ctx;
+    int ret, end_ret;
+
+    win = malloc(1U << wbits);
+    if (win == NULL) {
+        fprintf(stderr, "FAIL: out of memory allocating window\n");
+        exit(1);
+    }
+    memset(&strm, 0, sizeof(strm));
+    mem_setup(&strm);
+    ret = inflateBackInit(&strm, wbits, win);
+    if (ret != Z_OK) {
+        fprintf(stderr, "FAIL: inflateBackInit(%d) returned %d\n", wbits, ret);
+        exit(1);
+    }
+    in_ctx.data = comp;
+    in_ctx.len = clen;
+    in_ctx.pos = 0;
+    in_ctx.chunk = in_chunk;
+    out_ctx.buf = out_buf;
+    out_ctx.cap = out_cap;
+    out_ctx.len = 0;
+    strm.next_in = Z_NULL;
+    strm.avail_in = 0;
+    ret = inflateBack(&strm, back_test_in, &in_ctx, back_test_out, &out_ctx);
+    *out_len = out_ctx.len;
+    *msg_out = strm.msg;
+    end_ret = inflateBackEnd(&strm);
+    if (end_ret != Z_OK) {
+        fprintf(stderr, "FAIL: inflateBackEnd returned %d\n", end_ret);
+        exit(1);
+    }
+    mem_done(&strm, "inflateBack small-window case");
+    free(win);
+    return ret;
+}
+
+/* verify valid small-window matches up to dist == wsize in inflateBack(),
+   full-window controls, and standard inflate() with small windowBits */
+static void test_inflateback_small_window_valid_control(void)
+{
+    static const struct {
+        int wbits;
+        unsigned total;
+        unsigned match_pos;
+        unsigned dist;
+    } cases[] = {
+        { 9, 1400, 612, 400 },
+        { 9, 1400, 612, 511 },
+        { 9, 1400, 612, 512 },
+        { 10, 2400, 1124, 1024 }
+    };
+    unsigned char plain[2400], comp[4800], out[2400];
+    unsigned clen, out_len, i;
+    const char *msg;
+    int ret;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        clen = make_match_stream(plain, cases[i].total, cases[i].match_pos,
+                                 cases[i].dist, comp, sizeof(comp));
+        /* all-at-once input (fast path) */
+        ret = run_inflateback_case(comp, clen, cases[i].wbits, 0,
+                                   out, sizeof(out), &out_len, &msg);
+        assert(ret == Z_STREAM_END);
+        if (ret != Z_STREAM_END || out_len != cases[i].total ||
+            memcmp(out, plain, cases[i].total) != 0) {
+            fprintf(stderr,
+                    "FAIL: inflateBack valid control wbits=%d dist=%u fast "
+                    "ret=%d len=%u\n",
+                    cases[i].wbits, cases[i].dist, ret, out_len);
+            exit(1);
+        }
+        /* 1-byte input chunks (slow path) */
+        ret = run_inflateback_case(comp, clen, cases[i].wbits, 1,
+                                   out, sizeof(out), &out_len, &msg);
+        assert(ret == Z_STREAM_END);
+        if (ret != Z_STREAM_END || out_len != cases[i].total ||
+            memcmp(out, plain, cases[i].total) != 0) {
+            fprintf(stderr,
+                    "FAIL: inflateBack valid control wbits=%d dist=%u slow "
+                    "ret=%d len=%u\n",
+                    cases[i].wbits, cases[i].dist, ret, out_len);
+            exit(1);
+        }
+    }
+
+    /* standard inflate(-9) with a separate output buffer: fill the 512-byte
+       window in call 1, then supply 368 bytes of output in call 2 so the
+       64/32-bit fast loop hands off to the byte-wise loop before offset 612;
+       there dist=513 > wsize while op = dist - (out - beg) <= whave, which
+       must still succeed for inflate() */
+    clen = make_match_stream(plain, 1400, 612, 513, comp, sizeof(comp));
+    {
+        z_stream strm;
+        unsigned pos = 0, produced = 0;
+        static const unsigned out_steps[] = { 512, 368 };
+        unsigned step_idx = 0;
+
+        memset(&strm, 0, sizeof(strm));
+        mem_setup(&strm);
+        ret = inflateInit2(&strm, -9);
+        assert(ret == Z_OK);
+        if (ret != Z_OK) {
+            fprintf(stderr, "FAIL: inflateInit2(-9) returned %d\n", ret);
+            exit(1);
+        }
+        for (;;) {
+            unsigned give = clen - pos;
+            unsigned ospace = step_idx < 2 ?
+                              out_steps[step_idx++] :
+                              (unsigned)sizeof(out) - produced;
+
+            strm.next_in = comp + pos;
+            strm.avail_in = give;
+            strm.next_out = out + produced;
+            strm.avail_out = ospace;
+            ret = inflate(&strm, Z_NO_FLUSH);
+            pos += give - strm.avail_in;
+            produced += ospace - strm.avail_out;
+            if (ret == Z_STREAM_END)
+                break;
+            if (ret != Z_OK && ret != Z_BUF_ERROR) {
+                fprintf(stderr,
+                        "FAIL: inflate(-9) control returned %d (%s)\n",
+                        ret, strm.msg ? strm.msg : "none");
+                exit(1);
+            }
+        }
+        assert(ret == Z_STREAM_END);
+        if (produced != 1400 || memcmp(out, plain, 1400) != 0) {
+            fprintf(stderr,
+                    "FAIL: inflate(-9) control output mismatch len=%u\n",
+                    produced);
+            exit(1);
+        }
+        ret = inflateEnd(&strm);
+        assert(ret == Z_OK);
+        if (ret != Z_OK) {
+            fprintf(stderr, "FAIL: inflateEnd returned %d\n", ret);
+            exit(1);
+        }
+        mem_done(&strm, "inflate(-9) control");
+    }
+
+    /* full 32K-window inflateBack(15) must decode the dist=513 stream */
+    ret = run_inflateback_case(comp, clen, 15, 0,
+                               out, sizeof(out), &out_len, &msg);
+    assert(ret == Z_STREAM_END);
+    if (ret != Z_STREAM_END || out_len != 1400 ||
+        memcmp(out, plain, 1400) != 0) {
+        fprintf(stderr,
+                "FAIL: inflateBack(15) control ret=%d len=%u\n",
+                ret, out_len);
+        exit(1);
+    }
+
+    fputs("inflateBack small-window valid controls ok\n", stderr);
+}
+
+/* verify inflateBack() rejects distances exceeding wsize after the first
+   window flush consistently on both the fast and slow paths, and still
+   rejects distances beyond produced bytes before the first flush */
+static void test_inflateback_small_window_rejects_too_far_back(void)
+{
+    static const struct {
+        int wbits;
+        unsigned total;
+        unsigned match_pos;
+        unsigned dist;
+    } cases[] = {
+        { 9, 1400, 612, 513 },
+        { 9, 1400, 612, 585 },
+        { 9, 1400, 612, 600 },
+        { 10, 2400, 1124, 1025 }
+    };
+    unsigned char plain[2400], comp[4800], out[2400];
+    unsigned clen, out_len, i;
+    const char *msg;
+    int ret;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        clen = make_match_stream(plain, cases[i].total, cases[i].match_pos,
+                                 cases[i].dist, comp, sizeof(comp));
+        /* all-at-once input enters inflate_fast() after the first flush */
+        ret = run_inflateback_case(comp, clen, cases[i].wbits, 0,
+                                   out, sizeof(out), &out_len, &msg);
+        assert(ret == Z_DATA_ERROR);
+        if (ret != Z_DATA_ERROR || msg == Z_NULL ||
+            strcmp(msg, "invalid distance too far back") != 0) {
+            fprintf(stderr,
+                    "FAIL: inflateBack wbits=%d dist=%u fast expected "
+                    "Z_DATA_ERROR, got ret=%d msg=%s\n",
+                    cases[i].wbits, cases[i].dist, ret,
+                    msg ? msg : "(null)");
+            exit(1);
+        }
+        /* 1-byte input chunks stay on the slow path and must match */
+        ret = run_inflateback_case(comp, clen, cases[i].wbits, 1,
+                                   out, sizeof(out), &out_len, &msg);
+        assert(ret == Z_DATA_ERROR);
+        if (ret != Z_DATA_ERROR || msg == Z_NULL ||
+            strcmp(msg, "invalid distance too far back") != 0) {
+            fprintf(stderr,
+                    "FAIL: inflateBack wbits=%d dist=%u slow expected "
+                    "Z_DATA_ERROR, got ret=%d msg=%s\n",
+                    cases[i].wbits, cases[i].dist, ret,
+                    msg ? msg : "(null)");
+            exit(1);
+        }
+    }
+
+    /* reuse a single z_stream after a flush to verify whave resets to 0 and
+       pre-flush distances beyond produced output are still rejected */
+    {
+        z_stream strm;
+        unsigned char win[512];
+        struct back_in_ctx in_ctx;
+        struct back_out_ctx out_ctx;
+        unsigned bad_len;
+        unsigned char *bad;
+
+        clen = make_match_stream(plain, 1400, 612, 400, comp, sizeof(comp));
+        memset(&strm, 0, sizeof(strm));
+        mem_setup(&strm);
+        ret = inflateBackInit(&strm, 9, win);
+        assert(ret == Z_OK);
+        if (ret != Z_OK) {
+            fprintf(stderr, "FAIL: inflateBackInit reuse returned %d\n", ret);
+            exit(1);
+        }
+        in_ctx.data = comp;
+        in_ctx.len = clen;
+        in_ctx.pos = 0;
+        in_ctx.chunk = 0;
+        out_ctx.buf = out;
+        out_ctx.cap = sizeof(out);
+        out_ctx.len = 0;
+        strm.next_in = Z_NULL;
+        strm.avail_in = 0;
+        ret = inflateBack(&strm, back_test_in, &in_ctx, back_test_out,
+                          &out_ctx);
+        assert(ret == Z_STREAM_END);
+        if (ret != Z_STREAM_END || out_ctx.len != 1400 ||
+            memcmp(out, plain, 1400) != 0) {
+            fprintf(stderr, "FAIL: inflateBack reuse control ret=%d\n", ret);
+            exit(1);
+        }
+
+        bad = h2b("c c0 81 0 0 0 0 0 90 ff 6b 4 0", &bad_len);
+        assert(bad != NULL);
+        in_ctx.data = bad;
+        in_ctx.len = bad_len;
+        in_ctx.pos = 0;
+        in_ctx.chunk = 0;
+        out_ctx.len = 0;
+        strm.next_in = Z_NULL;
+        strm.avail_in = 0;
+        ret = inflateBack(&strm, back_test_in, &in_ctx, back_test_out,
+                          &out_ctx);
+        assert(ret == Z_DATA_ERROR);
+        if (ret != Z_DATA_ERROR || strm.msg == Z_NULL ||
+            strcmp(strm.msg, "invalid distance too far back") != 0) {
+            fprintf(stderr,
+                    "FAIL: inflateBack pre-flush too far back ret=%d msg=%s\n",
+                    ret, strm.msg ? strm.msg : "(null)");
+            exit(1);
+        }
+        free(bad);
+        ret = inflateBackEnd(&strm);
+        assert(ret == Z_OK);
+        if (ret != Z_OK) {
+            fprintf(stderr, "FAIL: inflateBackEnd reuse returned %d\n", ret);
+            exit(1);
+        }
+        mem_done(&strm, "inflateBack reuse reset");
+    }
+
+    fputs("inflateBack small-window too-far-back rejection ok\n", stderr);
+}
+
 /* do a raw inflate of data in hexadecimal with both inflate and inflateBack */
 local int try(char *hex, char *id, int err)
 {
@@ -716,6 +1087,8 @@ int main(void)
     cover_support();
     cover_wrap();
     cover_back();
+    test_inflateback_small_window_valid_control();
+    test_inflateback_small_window_rejects_too_far_back();
     cover_inflate();
     cover_trees();
     cover_fast();
