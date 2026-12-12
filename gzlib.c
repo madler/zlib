@@ -557,6 +557,8 @@ void ZEXPORT gzclearerr(gzFile file) {
    allocation failure constructing the error message, then convert the error to
    out of memory. */
 void ZLIB_INTERNAL gz_error(gz_statep state, int err, const char *msg) {
+    int keep = errno;       /* the caller may need errno, e.g. after a stall */
+
     /* free previously allocated message and clear */
     if (state->msg != NULL) {
         if (state->err != Z_MEM_ERROR)
@@ -587,6 +589,7 @@ void ZLIB_INTERNAL gz_error(gz_statep state, int err, const char *msg) {
     strcat(state->msg, ": ");
     strcat(state->msg, msg);
 #endif
+    errno = keep;           /* malloc() or snprintf() may have changed it */
 }
 
 /* portably return maximum value for an int (when limits.h presumed not
