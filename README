@@ -19,6 +19,12 @@ well, "make install" should work for most flavors of Unix.  For Windows, use
 one of the special makefiles in win32/ or contrib/vstudio/ .  For VMS, use
 make_vms.com.
 
+For Linux production builds with CMake, configure with -DZLIB_HARDEN=ON to
+enable strong stack protection for both libraries and full RELRO for the
+shared library.  This requires compiler and linker support.  When linking
+the static library, the final executable or shared library must enable its
+own linker hardening.
+
 Questions about zlib should be sent to <zlib@gzip.org>, or to Gilles Vollant
 <info@winimage.com> for the Windows DLL version.  The zlib home page is
 https://zlib.net/ .  Before reporting a problem, please check this site to
