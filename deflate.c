@@ -47,8 +47,6 @@
  *
  */
 
-/* @(#) $Id$ */
-
 #include "deflate.h"
 
 Z_KEEP const char deflate_copyright[] =
