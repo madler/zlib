@@ -392,7 +392,7 @@ z_off64_t ZEXPORT gzseek64(gzFile file, z_off64_t offset, int whence) {
     /* compute the absolute position */
     pos = whence == SEEK_SET ? 0 :
           state->x.pos + (state->past ? 0 : state->skip);
-    if (offset > GZ_OFF_MAX - pos)
+    if (pos > 0 && offset > GZ_OFF_MAX - pos)
         return -1;                          /* would overflow z_off64_t */
     if (offset < -pos)
         return -1;                          /* before start of file */
@@ -400,7 +400,9 @@ z_off64_t ZEXPORT gzseek64(gzFile file, z_off64_t offset, int whence) {
 
     /* if within raw area while reading, just go there */
     if (state->mode == GZ_READ && state->how == COPY) {
-        ret = LSEEK(state->fd, pos - state->x.pos - (z_off64_t)state->x.have,
+        ret = LSEEK(state->fd, state->x.pos < 0 ?
+                    pos - (state->x.pos + (z_off64_t)state->x.have) :
+                    pos - state->x.pos - (z_off64_t)state->x.have,
                     SEEK_CUR);
         if (ret == -1)
             return -1;
@@ -421,6 +423,8 @@ z_off64_t ZEXPORT gzseek64(gzFile file, z_off64_t offset, int whence) {
         if (gzrewind(file) == -1)           /* rewind, then skip to pos */
             return -1;
     }
+    if (state->x.pos < 0 && pos > GZ_OFF_MAX + state->x.pos)
+        return -1;
     offset = pos - state->x.pos;
 
     /* if reading, skip what's in output buffer (one less gzgetc() check) */
