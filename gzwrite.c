@@ -78,10 +78,11 @@ local int gz_comp(gz_statep state, int flush) {
             state->again = 0;
             put = strm->avail_in > max ? max : strm->avail_in;
             writ = (int)write(state->fd, strm->next_in, put);
-            if (writ < 0) {
-                if (BLOCKED(errno))
+            if (writ <= 0) {
+                if (writ < 0 && BLOCKED(errno))
                     state->again = 1;
-                gz_error(state, Z_ERRNO, zstrerror());
+                gz_error(state, Z_ERRNO, writ < 0 ? zstrerror() :
+                         "write() made no progress");
                 return -1;
             }
             strm->avail_in -= (unsigned)writ;
@@ -113,10 +114,11 @@ local int gz_comp(gz_statep state, int flush) {
                 put = strm->next_out - state->x.next > (int)max ? max :
                       (unsigned)(strm->next_out - state->x.next);
                 writ = (int)write(state->fd, state->x.next, put);
-                if (writ < 0) {
-                    if (BLOCKED(errno))
+                if (writ <= 0) {
+                    if (writ < 0 && BLOCKED(errno))
                         state->again = 1;
-                    gz_error(state, Z_ERRNO, zstrerror());
+                    gz_error(state, Z_ERRNO, writ < 0 ? zstrerror() :
+                             "write() made no progress");
                     return -1;
                 }
                 state->x.next += writ;
