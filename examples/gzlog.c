@@ -344,7 +344,8 @@ local unsigned char log_gzbody[] = {
    on failure, usually due to an access restriction or invalid path.  Note that
    if stat() or unlink() fails, it may be due to another process noticing the
    abandoned lock file a smidge sooner and deleting it, so those are not
-   flagged as an error. */
+   flagged as an error -- unless unlink() fails for any reason other than the
+   lock file being gone, in which case the lock would never be released. */
 local int log_lock(struct log *log)
 {
     int fd;
@@ -355,7 +356,8 @@ local int log_lock(struct log *log)
         if (errno != EEXIST)
             return -1;
         if (stat(log->path, &st) == 0 && time(NULL) - st.st_mtime > PATIENCE) {
-            unlink(log->path);
+            if (unlink(log->path) && errno != ENOENT)
+                return -1;      /* stale lock that cannot be removed */
             continue;
         }
         sleep(2);       /* relinquish the CPU for two seconds while waiting */
