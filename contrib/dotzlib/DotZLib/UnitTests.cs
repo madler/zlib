@@ -237,6 +237,24 @@ namespace DotZLibTests
             }
             Assert.AreEqual( adler1, adler2 );
         }
+
+        [Test]
+        public void Inflate_TrailingData()
+        {
+            // "hello" compressed, followed by bytes after the end of the stream
+            byte[] data = { 0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
+                            0x06, 0x2c, 0x02, 0x15, 0x01, 0x02, 0x03 };
+            uncompressedData.Clear();
+
+            using (Inflater inf = new Inflater())
+            {
+                inf.DataAvailable += new DataAvailableHandler(DDataAvail);
+                inf.Add(data);
+                inf.Finish();
+                Assert.AreEqual( 0x062c0215, inf.Checksum );
+            }
+            Assert.AreEqual( 5, uncompressedData.Count );
+        }
         #endregion
     }
 
