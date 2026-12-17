@@ -854,7 +854,8 @@ ZEXTERN int ZEXPORT deflateSetHeader(z_streamp strm,
    state by deflateReset().
 
      deflateSetHeader returns Z_OK if success, or Z_STREAM_ERROR if the source
-   stream state was inconsistent.
+   stream state was inconsistent (for example if deflate has already been
+   called for this stream).
 */
 
 /*
