@@ -91,7 +91,7 @@ static void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
 #ifdef NO_GZCOMPRESS
     fprintf(stderr, "NO_GZCOMPRESS -- gz* functions cannot compress\n");
 #else
-    int err;
+    int err, wrote;
     int len = (int)strlen(hello)+1;
     gzFile file;
     z_off_t pos;
@@ -106,7 +106,17 @@ static void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
         fprintf(stderr, "gzputs err: %s\n", gzerror(file, &err));
         exit(1);
     }
-    if (gzprintf(file, ", %s!", "hello") != 8) {
+    wrote = gzprintf(file, ", %s!", "hello");
+    if (zlibCompileFlags() & (1UL << 27)) {   /* gzprintf is a stub */
+        if (wrote != Z_STREAM_ERROR) {
+            fprintf(stderr, "expected gzprintf to return Z_STREAM_ERROR\n");
+            exit(1);
+        }
+        if (gzputs(file, ", hello!") != 8) {
+            fprintf(stderr, "gzputs err: %s\n", gzerror(file, &err));
+            exit(1);
+        }
+    } else if (wrote != 8) {
         fprintf(stderr, "gzprintf err: %s\n", gzerror(file, &err));
         exit(1);
     }
