@@ -61,7 +61,7 @@ namespace DotZLib
             int inputIndex = offset;
             int err = 0;
 
-            while (err >= 0 && inputIndex < total)
+            while (err == 0 && inputIndex < total)
             {
                 copyInput(data, inputIndex, Math.Min(total - inputIndex, kBufferSize));
                 err = inflate(ref _ztream, (int)FlushTypes.None);
