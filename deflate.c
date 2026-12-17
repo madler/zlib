@@ -573,7 +573,8 @@ int ZEXPORT deflateSetDictionary(z_streamp strm, const Bytef *dictionary,
 
     /* when using zlib wrappers, compute Adler-32 for provided dictionary */
     if (wrap == 1)
-        strm->adler = adler32(strm->adler, dictionary, dictLength);
+        strm->adler = s->dict_adler =
+            adler32(s->dict_adler, dictionary, dictLength);
     s->wrap = 0;                    /* avoid computing Adler-32 in read_buf */
 
     /* if dictionary would fill window, just replace the history */
@@ -671,6 +672,17 @@ int ZEXPORT deflateResetKeep(z_streamp strm) {
         adler32(0L, Z_NULL, 0);
     s->last_flush = -2;
 
+    /* The retained history becomes the preset dictionary for the next
+     * stream, so its Adler-32 is what the zlib header must carry. */
+    {
+        uInt len = s->strstart + s->lookahead;
+        if (len > s->w_size)
+            len = s->w_size;
+        s->dict_adler = adler32(adler32(0L, Z_NULL, 0),
+                                s->window + s->strstart + s->lookahead - len,
+                                len);
+    }
+
     s->gzhead = Z_NULL;
 
     {
@@ -706,6 +718,7 @@ local void lm_init(deflate_state *s) {
     s->max_chain_length = configuration_table[s->level].max_chain;
 
     s->strstart = 0;
+    s->dict_adler = adler32(0L, Z_NULL, 0);
     s->block_start = 0L;
     s->lookahead = 0;
     s->insert = 0;
@@ -1068,8 +1081,8 @@ int ZEXPORT deflate(z_streamp strm, int flush) {
 
         /* Save the adler32 of the preset dictionary: */
         if (s->strstart != 0) {
-            putShortMSB(s, (uInt)(strm->adler >> 16));
-            putShortMSB(s, (uInt)(strm->adler & 0xffff));
+            putShortMSB(s, (uInt)(s->dict_adler >> 16));
+            putShortMSB(s, (uInt)(s->dict_adler & 0xffff));
         }
         strm->adler = adler32(0L, Z_NULL, 0);
         s->status = BUSY_STATE;
