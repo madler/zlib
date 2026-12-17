@@ -491,6 +491,77 @@ static void test_dict_inflate(Byte *compr, uLong comprLen, Byte *uncompr,
 }
 
 /* ===========================================================================
+ * Test deflateResetKeep() with the zlib wrapper: the retained history is
+ * the next stream's preset dictionary, so the header must carry the
+ * Adler-32 of that history (as returned by deflateGetDictionary()).
+ */
+static void test_reset_keep_dict(Byte *compr, uLong comprLen, Byte *uncompr,
+                                 uLong uncomprLen) {
+    z_stream c_stream, d_stream;
+    Byte history[64];
+    uInt historyLen = 0;
+    int err;
+
+    c_stream.zalloc = zalloc;
+    c_stream.zfree = zfree;
+    c_stream.opaque = (voidpf)0;
+    err = deflateInit(&c_stream, Z_BEST_COMPRESSION);
+    CHECK_ERR(err, "deflateInit");
+    err = deflateSetDictionary(&c_stream, (const Bytef *)dictionary,
+                               (int)sizeof(dictionary));
+    CHECK_ERR(err, "deflateSetDictionary");
+    c_stream.next_in = (z_const unsigned char *)hello;
+    c_stream.avail_in = (uInt)strlen(hello) + 1;
+    c_stream.next_out = compr;
+    c_stream.avail_out = (uInt)comprLen;
+    err = deflate(&c_stream, Z_FINISH);
+    if (err != Z_STREAM_END) {
+        fprintf(stderr, "deflate should report Z_STREAM_END\n");
+        exit(1);
+    }
+
+    err = deflateResetKeep(&c_stream);
+    CHECK_ERR(err, "deflateResetKeep");
+    err = deflateGetDictionary(&c_stream, history, &historyLen);
+    CHECK_ERR(err, "deflateGetDictionary");
+    c_stream.next_in = (z_const unsigned char *)hello;
+    c_stream.avail_in = (uInt)strlen(hello) + 1;
+    c_stream.next_out = compr;
+    c_stream.avail_out = (uInt)comprLen;
+    err = deflate(&c_stream, Z_FINISH);
+    if (err != Z_STREAM_END) {
+        fprintf(stderr, "deflate after ResetKeep should report Z_STREAM_END\n");
+        exit(1);
+    }
+    comprLen = c_stream.total_out;
+    err = deflateEnd(&c_stream);
+    CHECK_ERR(err, "deflateEnd");
+
+    d_stream.zalloc = zalloc;
+    d_stream.zfree = zfree;
+    d_stream.opaque = (voidpf)0;
+    d_stream.next_in = compr;
+    d_stream.avail_in = (uInt)comprLen;
+    d_stream.next_out = uncompr;
+    d_stream.avail_out = (uInt)uncomprLen;
+    err = inflateInit(&d_stream);
+    CHECK_ERR(err, "inflateInit");
+    err = inflate(&d_stream, Z_FINISH);
+    if (err == Z_NEED_DICT) {
+        err = inflateSetDictionary(&d_stream, history, historyLen);
+        CHECK_ERR(err, "inflateSetDictionary after ResetKeep");
+        err = inflate(&d_stream, Z_FINISH);
+    }
+    if (err != Z_STREAM_END || strcmp((char *)uncompr, hello)) {
+        fprintf(stderr, "bad inflate after ResetKeep\n");
+        exit(1);
+    }
+    err = inflateEnd(&d_stream);
+    CHECK_ERR(err, "inflateEnd");
+    printf("inflate after deflateResetKeep: %s\n", (char *)uncompr);
+}
+
+/* ===========================================================================
  * Fill buf[0..len-1] with pseudo-random bytes from seed. Use Melissa O'Neil's
  * single-sequence 32-bit PCG.
  */
@@ -856,6 +927,7 @@ int main(int argc, char *argv[]) {
 
     test_dict_deflate(compr, comprLen);
     test_dict_inflate(compr, comprLen, uncompr, uncomprLen);
+    test_reset_keep_dict(compr, comprLen, uncompr, uncomprLen);
 
     free(compr);
     free(uncompr);
