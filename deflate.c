@@ -728,6 +728,10 @@ int ZEXPORT deflateReset(z_streamp strm) {
 int ZEXPORT deflateSetHeader(z_streamp strm, gz_headerp head) {
     if (deflateStateCheck(strm) || strm->state->wrap != 2)
         return Z_STREAM_ERROR;
+#ifdef GZIP
+    if (strm->state->status != GZIP_STATE)
+        return Z_STREAM_ERROR;
+#endif
     strm->state->gzhead = head;
     return Z_OK;
 }
