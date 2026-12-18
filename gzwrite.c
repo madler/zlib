@@ -5,6 +5,12 @@
 
 #include "gzguts.h"
 
+#ifdef EINTR
+#  define Z_EINTR EINTR
+#else
+#  define Z_EINTR (-1)       /* errno is never negative */
+#endif
+
 /* Initialize state for writing a gzip file.  Mark initialization by setting
    state->size to non-zero.  Return -1 on a memory allocation failure, or 0 on
    success. */
@@ -77,7 +83,9 @@ local int gz_comp(gz_statep state, int flush) {
             errno = 0;
             state->again = 0;
             put = strm->avail_in > max ? max : strm->avail_in;
-            writ = (int)write(state->fd, strm->next_in, put);
+            do
+                writ = (int)write(state->fd, strm->next_in, put);
+            while (writ < 0 && errno == Z_EINTR);
             if (writ < 0) {
                 if (BLOCKED(errno))
                     state->again = 1;
@@ -112,7 +120,9 @@ local int gz_comp(gz_statep state, int flush) {
                 state->again = 0;
                 put = strm->next_out - state->x.next > (int)max ? max :
                       (unsigned)(strm->next_out - state->x.next);
-                writ = (int)write(state->fd, state->x.next, put);
+                do
+                    writ = (int)write(state->fd, state->x.next, put);
+                while (writ < 0 && errno == Z_EINTR);
                 if (writ < 0) {
                     if (BLOCKED(errno))
                         state->again = 1;
@@ -280,6 +290,11 @@ int ZEXPORT gzwrite(gzFile file, voidpc buf, unsigned len) {
         return 0;
     gz_error(state, Z_OK, NULL);
 
+    if (buf == NULL && len != 0) {
+        gz_error(state, Z_STREAM_ERROR, "null buffer");
+        return 0;
+    }
+
     /* since an int is returned, make sure len fits in one, otherwise return
        with an error (this avoids a flaw in the interface) */
     if ((int)len < 0) {
@@ -311,6 +326,11 @@ z_size_t ZEXPORT gzfwrite(voidpc buf, z_size_t size, z_size_t nitems,
     len = nitems * size;
     if (size && len / size != nitems) {
         gz_error(state, Z_STREAM_ERROR, "request does not fit in a size_t");
+        return 0;
+    }
+
+    if (buf == NULL && len != 0) {
+        gz_error(state, Z_STREAM_ERROR, "null buffer");
         return 0;
     }
 
@@ -377,6 +397,10 @@ int ZEXPORT gzputs(gzFile file, const char *s) {
     gz_error(state, Z_OK, NULL);
 
     /* write string */
+    if (s == NULL) {
+        gz_error(state, Z_STREAM_ERROR, "null string");
+        return -1;
+    }
     len = strlen(s);
     if ((int)len < 0 || (unsigned)len != len) {
         gz_error(state, Z_STREAM_ERROR, "string length does not fit in int");
@@ -440,6 +464,10 @@ int ZEXPORTVA gzvprintf(gzFile file, const char *format, va_list va) {
     if (state->mode != GZ_WRITE || (state->err != Z_OK && !state->again))
         return Z_STREAM_ERROR;
     gz_error(state, Z_OK, NULL);
+    if (format == NULL) {
+        gz_error(state, Z_STREAM_ERROR, "null format");
+        return Z_STREAM_ERROR;
+    }
 
     /* make sure we have some buffer space */
     if (state->size == 0 && gz_init(state) == -1)

@@ -5,6 +5,12 @@
 
 #include "gzguts.h"
 
+#ifdef EINTR
+#  define Z_EINTR EINTR
+#else
+#  define Z_EINTR (-1)       /* errno is never negative */
+#endif
+
 #if defined(__DJGPP__)
 #  define LSEEK llseek
 #elif defined(_WIN32) && !defined(__BORLANDC__) && !defined(UNDER_CE)
@@ -114,13 +120,25 @@ local gzFile gz_open(const void *path, int fd, const char *mode) {
         else
             switch (*mode) {
             case 'r':
+                if (state->mode != GZ_NONE && state->mode != GZ_READ) {
+                    free(state);
+                    return NULL;
+                }
                 state->mode = GZ_READ;
                 break;
 #ifndef NO_GZCOMPRESS
             case 'w':
+                if (state->mode != GZ_NONE && state->mode != GZ_WRITE) {
+                    free(state);
+                    return NULL;
+                }
                 state->mode = GZ_WRITE;
                 break;
             case 'a':
+                if (state->mode != GZ_NONE && state->mode != GZ_APPEND) {
+                    free(state);
+                    return NULL;
+                }
                 state->mode = GZ_APPEND;
                 break;
 #endif
@@ -249,8 +267,11 @@ local gzFile gz_open(const void *path, int fd, const char *mode) {
            O_APPEND)));
 
     /* open the file with the appropriate flags (or just use fd) */
-    if (fd == -1)
-        state->fd = open((const char *)path, oflag, 0666);
+    if (fd == -1) {
+        do
+            state->fd = open((const char *)path, oflag, 0666);
+        while (state->fd == -1 && errno == Z_EINTR);
+    }
 #ifdef WIDECHAR
     else if (fd == -2)
         state->fd = _wopen(path, oflag, _S_IREAD | _S_IWRITE);
@@ -402,8 +423,27 @@ z_off64_t ZEXPORT gzseek64(gzFile file, z_off64_t offset, int whence) {
     if (state->mode == GZ_READ && state->how == COPY) {
         ret = LSEEK(state->fd, pos - state->x.pos - (z_off64_t)state->x.have,
                     SEEK_CUR);
-        if (ret == -1)
+        if (ret == -1) {
+#ifdef ESPIPE
+            if (errno == ESPIPE && pos >= state->x.pos) {
+                /* not seekable (e.g. a pipe) -- emulate a forward seek by
+                   discarding buffered data and requesting a skip, as is
+                   done for a gzip stream */
+                n = GT_OFF(state->x.have) ||
+                    (z_off64_t)state->x.have > pos - state->x.pos ?
+                    (unsigned)(pos - state->x.pos) : state->x.have;
+                state->x.have -= n;
+                state->x.next += n;
+                state->x.pos += n;
+                state->skip = pos - state->x.pos;
+                state->past = 0;
+                gz_error(state, Z_OK, NULL);
+                errno = 0;
+                return pos;
+            }
+#endif
             return -1;
+        }
         state->x.have = 0;
         state->eof = 0;
         state->past = 0;
