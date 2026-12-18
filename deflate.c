@@ -1452,6 +1452,8 @@ local uInt longest_match(deflate_state *s, IPos cur_match) {
     if (s->prev_length >= s->good_match) {
         chain_length >>= 2;
     }
+    if (chain_length == 0)
+        chain_length = 1;       /* a zero budget would wrap to unlimited */
     /* Do not look for matches beyond the end of the input. This is necessary
      * to make deflate deterministic.
      */
