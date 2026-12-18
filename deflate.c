@@ -398,6 +398,8 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
     if (strm == Z_NULL) return Z_STREAM_ERROR;
 
     strm->msg = Z_NULL;
+    if ((strm->zalloc == (alloc_func)0) != (strm->zfree == (free_func)0))
+        return Z_STREAM_ERROR;
     if (strm->zalloc == (alloc_func)0) {
 #ifdef Z_SOLO
         return Z_STREAM_ERROR;
