@@ -472,7 +472,7 @@ extern int ZEXPORT zipAlreadyThere(zipFile file, char const *name) {
     char *copy;
     int found;
     zip64_internal *zip = file;
-    if (zip == NULL)
+    if (zip == NULL || name == NULL)
         return ZIP_PARAMERROR;
     if (zip->central_dir.first_block == NULL)
         /* No central directory yet, so no, name isn't there. */
@@ -1312,6 +1312,9 @@ extern int ZEXPORT zipOpenNewFileInZip4_64(zipFile file, const char* filename, c
        well, but that won't be known until later. */
     if ((size_extrafield_local>(0xffffu-(zip64?20u:0u))) ||
         (size_extrafield_global>0xffffu))
+        return ZIP_PARAMERROR;
+    if ((extrafield_local==NULL && size_extrafield_local>0) ||
+        (extrafield_global==NULL && size_extrafield_global>0))
         return ZIP_PARAMERROR;
 
     zi = (zip64_internal*)file;

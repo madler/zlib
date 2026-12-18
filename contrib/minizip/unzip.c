@@ -686,7 +686,7 @@ extern int ZEXPORT unzClose(unzFile file) {
   return UNZ_OK if there is no problem. */
 extern int ZEXPORT unzGetGlobalInfo64(unzFile file, unz_global_info64* pglobal_info) {
     unz64_s* s;
-    if (file==NULL)
+    if (file==NULL || pglobal_info==NULL)
         return UNZ_PARAMERROR;
     s=(unz64_s*)file;
     *pglobal_info=s->gi;
@@ -1122,7 +1122,7 @@ extern int ZEXPORT unzLocateFile(unzFile file, const char *szFileName, int iCase
     ZPOS64_T pos_in_central_dirSaved;
 
 
-    if (file==NULL)
+    if (file==NULL || szFileName==NULL)
         return UNZ_PARAMERROR;
 
     if (strlen(szFileName)>=UNZ_MAXFILENAMEINZIP)
@@ -1357,6 +1357,11 @@ extern int ZEXPORT unzOpenCurrentFile3(unzFile file, int* method,
     s=(unz64_s*)file;
     if (!s->current_file_ok)
         return UNZ_PARAMERROR;
+
+    if ((s->cur_file_info.flag & 1) != 0 && password == NULL)
+        return UNZ_PARAMERROR;
+    if ((s->cur_file_info.flag & 1) == 0)
+        password = NULL;        /* not encrypted -- ignore the password */
 
     if (s->pfile_in_zip_read != NULL)
         unzCloseCurrentFile(file);
@@ -1848,6 +1853,7 @@ extern int ZEXPORT unzGetLocalExtrafield(unzFile file, voidp buf, unsigned len) 
     if (ZSEEK64(pfile_in_zip_read_info->z_filefunc,
               pfile_in_zip_read_info->filestream,
               pfile_in_zip_read_info->offset_local_extrafield +
+              pfile_in_zip_read_info->byte_before_the_zipfile +
               pfile_in_zip_read_info->pos_local_extrafield,
               ZLIB_FILEFUNC_SEEK_SET)!=0)
         return UNZ_ERRNO;
@@ -1857,6 +1863,7 @@ extern int ZEXPORT unzGetLocalExtrafield(unzFile file, voidp buf, unsigned len) 
               buf,read_now)!=read_now)
         return UNZ_ERRNO;
 
+    pfile_in_zip_read_info->pos_local_extrafield += read_now;
     return (int)read_now;
 }
 
@@ -1917,6 +1924,8 @@ extern int ZEXPORT unzGetGlobalComment(unzFile file, char * szComment, uLong uSi
         return (int)UNZ_PARAMERROR;
     s=(unz64_s*)file;
 
+    if (szComment==NULL && uSizeBuf>0)
+        return (int)UNZ_PARAMERROR;
     uReadThis = uSizeBuf;
     if (uReadThis>s->gi.size_comment)
         uReadThis = s->gi.size_comment;
