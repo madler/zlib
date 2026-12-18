@@ -105,6 +105,8 @@ int ZEXPORT inflateResetKeep(z_streamp strm) {
     strm->total_in = strm->total_out = state->total = 0;
     strm->msg = Z_NULL;
     strm->data_type = 0;
+    state->wrap = state->reqwrap;
+    state->wbits = state->reqbits;
     if (state->wrap)        /* to support ill-conceived Java test suite */
         strm->adler = state->wrap & 1;
     state->mode = HEAD;
@@ -276,6 +278,23 @@ local int updatewindow(z_streamp strm, const Bytef *end, unsigned copy) {
         state->wsize = 1U << state->wbits;
         state->wnext = 0;
         state->whave = 0;
+    }
+    else if (state->wbits != 0 && state->wsize < (1U << state->wbits)) {
+        /* the retained window is smaller than the window size requested
+           for this stream (e.g. after inflateResetKeep() with automatic
+           window size detection) -- grow it, preserving the dictionary */
+        unsigned char FAR *window = (unsigned char FAR *)
+                        ZALLOC(strm, 1U << state->wbits,
+                               sizeof(unsigned char));
+        if (window == Z_NULL) return 1;
+        zmemcpy(window, state->window + state->wnext,
+                state->whave - state->wnext);
+        zmemcpy(window + state->whave - state->wnext,
+                state->window, state->wnext);
+        ZFREE(strm, state->window);
+        state->window = window;
+        state->wsize = 1U << state->wbits;
+        state->wnext = state->whave;
     }
 
     /* copy state->wsize or less output bytes into the circular window */
