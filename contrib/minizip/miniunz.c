@@ -617,10 +617,11 @@ int main(int argc, char *argv[]) {
                         opt_do_extract = opt_do_extract_withoutpath = 1;
                     if ((c=='o') || (c=='O'))
                         opt_overwrite=1;
-                    if ((c=='d') || (c=='D'))
+                    if (((c=='d') || (c=='D')) && (i+1<argc))
                     {
                         opt_extractdir=1;
                         dirname=argv[i+1];
+                        i++;
                     }
 
                     if (((c=='p') || (c=='P')) && (i+1<argc))
@@ -634,7 +635,7 @@ int main(int argc, char *argv[]) {
             {
                 if (zipfilename == NULL)
                     zipfilename = argv[i];
-                else if ((filename_to_extract==NULL) && (!opt_extractdir))
+                else if (filename_to_extract==NULL)
                         filename_to_extract = argv[i] ;
             }
         }
@@ -649,7 +650,7 @@ int main(int argc, char *argv[]) {
 
         strncpy(filename_try, zipfilename,MAXFILENAME-1);
         /* strncpy doesn't append the trailing NULL, of the string is too long. */
-        filename_try[ MAXFILENAME ] = '\0';
+        filename_try[ MAXFILENAME-1 ] = '\0';
 
 #        ifdef USEWIN32IOAPI
         fill_win32_filefunc64A(&ffunc);

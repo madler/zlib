@@ -114,9 +114,9 @@ static int filetime(const char *f, tm_zip *tmzip, uLong *dt) {
 
     strncpy(name, f,MAXFILENAME-1);
     /* strncpy doesn't append the trailing NULL, of the string is too long. */
-    name[ MAXFILENAME ] = '\0';
+    name[ MAXFILENAME-1 ] = '\0';
 
-    if (name[len - 1] == '/')
+    if (len > 0 && name[len - 1] == '/')
       name[len - 1] = '\0';
     /* not all systems allow stat'ing a file with / appended */
     if (stat(name,&s)==0)
@@ -314,7 +314,7 @@ int main(int argc, char *argv[]) {
         zipok = 1 ;
         strncpy(filename_try, argv[zipfilenamearg],MAXFILENAME-1);
         /* strncpy doesn't append the trailing NULL, of the string is too long. */
-        filename_try[ MAXFILENAME ] = '\0';
+        filename_try[ MAXFILENAME-1 ] = '\0';
 
         len=(int)strlen(filename_try);
         for (i=0;i<len;i++)
