@@ -34,6 +34,8 @@ int ZEXPORT inflateBackInit_(z_streamp strm, int windowBits,
         windowBits < 8 || windowBits > 15)
         return Z_STREAM_ERROR;
     strm->msg = Z_NULL;                 /* in case we return an error */
+    if ((strm->zalloc == (alloc_func)0) != (strm->zfree == (free_func)0))
+        return Z_STREAM_ERROR;
     if (strm->zalloc == (alloc_func)0) {
 #ifdef Z_SOLO
         return Z_STREAM_ERROR;
