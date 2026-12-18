@@ -5,6 +5,12 @@
 
 #include "gzguts.h"
 
+#ifdef EINTR
+#  define Z_EINTR EINTR
+#else
+#  define Z_EINTR (-1)       /* errno is never negative */
+#endif
+
 /* Use read() to load a buffer -- return -1 on error, otherwise 0.  Read from
    state->fd, and update state->eof, state->err, and state->msg as appropriate.
    This function needs to loop on read(), since read() is not guaranteed to
@@ -27,7 +33,9 @@ local int gz_load(gz_statep state, unsigned char *buf, unsigned len,
         get = len - *have;
         if (get > max)
             get = max;
-        ret = (int)read(state->fd, buf + *have, get);
+        do
+            ret = (int)read(state->fd, buf + *have, get);
+        while (ret < 0 && errno == Z_EINTR);
         if (ret <= 0)
             break;
         *have += (unsigned)ret;
@@ -441,6 +449,12 @@ int ZEXPORT gzread(gzFile file, voidp buf, unsigned len) {
     if (state->again)
         gz_error(state, Z_OK, NULL);
 
+    if (buf == NULL && len != 0) {
+        if (state->err == Z_OK || state->err == Z_BUF_ERROR)
+            gz_error(state, Z_STREAM_ERROR, "null buffer");
+        return -1;
+    }
+
     /* since an int is returned, make sure len fits in one, otherwise return
        with an error (this avoids a flaw in the interface) -- keep a pending
        serious error, which is the one the caller needs to see */
@@ -499,6 +513,12 @@ z_size_t ZEXPORT gzfread(voidp buf, z_size_t size, z_size_t nitems,
         if (state->err == Z_OK || state->err == Z_BUF_ERROR)
             gz_error(state, Z_STREAM_ERROR,
                      "request does not fit in a size_t");
+        return 0;
+    }
+
+    if (buf == NULL && len != 0) {
+        if (state->err == Z_OK || state->err == Z_BUF_ERROR)
+            gz_error(state, Z_STREAM_ERROR, "null buffer");
         return 0;
     }
 
@@ -587,15 +607,13 @@ int ZEXPORT gzungetc(int c, gzFile file) {
         state->x.next[0] = (unsigned char)c;
         state->x.pos--;
         state->past = 0;
-        return c;
+        return c & 0xff;
     }
 
-    /* if no room, give up (must have already done a gzungetc()) */
-    if (state->x.have == (state->size << 1)) {
-        if (state->err == Z_OK || state->err == Z_BUF_ERROR)
-            gz_error(state, Z_DATA_ERROR, "out of room to push characters");
+    /* if no room, give up (must have already done a gzungetc()) -- do not
+       set an error, so that the stream remains usable */
+    if (state->x.have == (state->size << 1))
         return -1;
-    }
 
     /* slide output data if needed and insert byte before existing data */
     if (state->x.next == state->out) {
@@ -611,7 +629,7 @@ int ZEXPORT gzungetc(int c, gzFile file) {
     state->x.next[0] = (unsigned char)c;
     state->x.pos--;
     state->past = 0;
-    return c;
+    return c & 0xff;
 }
 
 /* -- see zlib.h -- */
