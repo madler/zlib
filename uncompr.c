@@ -83,7 +83,10 @@ int ZEXPORT uncompress2_z(Bytef *dest, z_size_t *destLen, const Bytef *source,
 int ZEXPORT uncompress2(Bytef *dest, uLongf *destLen, const Bytef *source,
                         uLong *sourceLen) {
     int ret;
-    z_size_t got = *destLen, used = *sourceLen;
+    z_size_t got, used;
+    if (destLen == Z_NULL || sourceLen == Z_NULL) return Z_STREAM_ERROR;
+    got = *destLen;
+    used = *sourceLen;
     ret = uncompress2_z(dest, &got, source, &used);
     *sourceLen = (uLong)used;
     *destLen = (uLong)got;

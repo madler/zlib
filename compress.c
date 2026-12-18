@@ -34,6 +34,8 @@ int ZEXPORT compress2_z(Bytef *dest, z_size_t *destLen, const Bytef *source,
 
     left = *destLen;
     *destLen = 0;
+    if (left == 0 && dest == Z_NULL)
+        dest = (Bytef *)&stream.reserved;       /* next_out cannot be NULL */
 
     stream.zalloc = (alloc_func)0;
     stream.zfree = (free_func)0;
@@ -67,7 +69,9 @@ int ZEXPORT compress2_z(Bytef *dest, z_size_t *destLen, const Bytef *source,
 int ZEXPORT compress2(Bytef *dest, uLongf *destLen, const Bytef *source,
                       uLong sourceLen, int level) {
     int ret;
-    z_size_t got = *destLen;
+    z_size_t got;
+    if (destLen == Z_NULL) return Z_STREAM_ERROR;
+    got = *destLen;
     ret = compress2_z(dest, &got, source, sourceLen, level);
     *destLen = (uLong)got;
     return ret;
