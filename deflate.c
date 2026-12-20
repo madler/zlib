@@ -1325,7 +1325,9 @@ int ZEXPORT deflateEnd(z_streamp strm) {
     ZFREE(strm, strm->state);
     strm->state = Z_NULL;
 
-    return status == BUSY_STATE ? Z_DATA_ERROR : Z_OK;
+    return status == EXTRA_STATE || status == NAME_STATE ||
+           status == COMMENT_STATE || status == HCRC_STATE ||
+           status == BUSY_STATE ? Z_DATA_ERROR : Z_OK;
 }
 
 /* =========================================================================
