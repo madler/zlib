@@ -263,15 +263,12 @@ if test "$gcc" -eq 1 && ($cc -c $test.c) >> configure.log 2>&1; then
   echo ... using gcc >> configure.log
   CC="$cc"
   CFLAGS="${CFLAGS--O3} -fPIC"
-  SFLAGS="${CFLAGS--O3}"
   if test "$ARCHS"; then
     CFLAGS="${CFLAGS} ${ARCHS}"
-    SFLAGS="${SFLAGS} ${ARCHS}"
     LDFLAGS="${LDFLAGS} ${ARCHS}"
   fi
   if test $build64 -eq 1; then
     CFLAGS="${CFLAGS} -m64"
-    SFLAGS="${SFLAGS} -m64"
   fi
   if test "$warn" -ge 1; then
     CFLAGS="${CFLAGS} -Wall -Wextra"
@@ -296,12 +293,12 @@ if test "$gcc" -eq 1 && ($cc -c $test.c) >> configure.log 2>&1; then
   fi
   if test $insecure -eq 1; then
     CFLAGS="${CFLAGS} -DZLIB_INSECURE"
-    SFLAGS="${SFLAGS} -DZLIB_INSECURE"
   fi
   if test $debug -eq 1; then
     CFLAGS="${CFLAGS} -DZLIB_DEBUG"
-    SFLAGS="${SFLAGS} -DZLIB_DEBUG"
   fi
+  # Use the same compiler options for static and shared objects.
+  SFLAGS="$CFLAGS"
   if test -z "$uname"; then
     uname=`(uname -s || echo unknown) 2>/dev/null`
   fi
