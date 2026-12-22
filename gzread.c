@@ -413,8 +413,9 @@ local z_size_t gz_read(gz_statep state, voidp buf, z_size_t len) {
         state->x.pos += n;
     } while (len && !err);
 
-    /* note read past eof */
-    if (len && state->eof)
+    /* note a read past eof only if no serious error stopped the read */
+    if (len && state->eof &&
+        (state->err == Z_OK || state->err == Z_BUF_ERROR))
         state->past = 1;
 
     /* return number of bytes read into user buffer */
