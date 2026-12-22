@@ -356,9 +356,10 @@ int ZEXPORT gzrewind(gzFile file) {
         return -1;
     state = (gz_statep)file;
 
-    /* check that we're reading and that there's no error */
+    /* allow a non-blocking stall, but only rewind when reading */
     if (state->mode != GZ_READ ||
-            (state->err != Z_OK && state->err != Z_BUF_ERROR))
+            (state->err != Z_OK && state->err != Z_BUF_ERROR &&
+             (state->err != Z_ERRNO || !state->again)))
         return -1;
 
     /* back up and start over */
@@ -381,8 +382,9 @@ z_off64_t ZEXPORT gzseek64(gzFile file, z_off64_t offset, int whence) {
     if (state->mode != GZ_READ && state->mode != GZ_WRITE)
         return -1;
 
-    /* check that there's no error */
-    if (state->err != Z_OK && state->err != Z_BUF_ERROR)
+    /* allow a non-blocking stall */
+    if (state->err != Z_OK && state->err != Z_BUF_ERROR &&
+            (state->err != Z_ERRNO || !state->again))
         return -1;
 
     /* can only seek from start or relative to current position */
@@ -424,7 +426,7 @@ z_off64_t ZEXPORT gzseek64(gzFile file, z_off64_t offset, int whence) {
     offset = pos - state->x.pos;
 
     /* if reading, skip what's in output buffer (one less gzgetc() check) */
-    if (state->mode == GZ_READ) {
+    if (state->mode == GZ_READ && state->x.have) {
         n = GT_OFF(state->x.have) || (z_off64_t)state->x.have > offset ?
             (unsigned)offset : state->x.have;
         state->x.have -= n;
@@ -433,8 +435,10 @@ z_off64_t ZEXPORT gzseek64(gzFile file, z_off64_t offset, int whence) {
         offset -= n;
     }
 
-    /* request skip (if not zero) */
+    /* request skip and clear a stall only after a successful seek */
     state->skip = offset;
+    if (state->err == Z_ERRNO)
+        gz_error(state, Z_OK, NULL);
     return pos;
 }
 

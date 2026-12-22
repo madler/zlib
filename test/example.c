@@ -11,6 +11,9 @@
 
 #include "zlib.h"
 #include <stdio.h>
+#ifdef _POSIX_VERSION
+#  include <fcntl.h>
+#endif
 
 #ifdef STDC
 #  include <string.h>
@@ -83,6 +86,41 @@ static void test_compress(Byte *compr, uLong comprLen, Byte *uncompr,
         printf("uncompress(): %s\n", (char *)uncompr);
     }
 }
+
+#if defined(_POSIX_VERSION) && defined(O_NONBLOCK)
+/* Seek after a non-blocking read stalls, before retrying the read. */
+static void test_gzseek(void) {
+    int fd[2], err;
+    gzFile file;
+    char ch;
+
+    if (pipe(fd) || fcntl(fd[0], F_SETFL, O_NONBLOCK) == -1 ||
+            (file = gzdopen(fd[0], "rN")) == NULL) {
+        fprintf(stderr, "non-blocking pipe setup failed\n");
+        exit(1);
+    }
+    if (gzread(file, &ch, 1) != -1) {
+        fprintf(stderr, "expected stalled read on empty pipe\n");
+        exit(1);
+    }
+    gzerror(file, &err);
+    if (err != Z_ERRNO || gzrewind(file) != -1) {
+        fprintf(stderr, "expected rewind to fail on pipe\n");
+        exit(1);
+    }
+    gzerror(file, &err);
+    if (err != Z_ERRNO || write(fd[1], hello, 5) != 5 || close(fd[1]) ||
+            gzseek(file, 4, SEEK_CUR) != 4) {
+        fprintf(stderr, "gzseek after stalled read failed\n");
+        exit(1);
+    }
+    gzerror(file, &err);
+    if (err != Z_OK || gzgetc(file) != 'o' || gzclose(file) != Z_OK) {
+        fprintf(stderr, "bad read after gzseek\n");
+        exit(1);
+    }
+}
+#endif
 
 /* ===========================================================================
  * Test read/write of .gz files
@@ -842,6 +880,9 @@ int main(int argc, char *argv[]) {
 
     test_gzio((argc > 1 ? argv[1] : TESTFILE),
               uncompr, uncomprLen);
+#if defined(_POSIX_VERSION) && defined(O_NONBLOCK)
+    test_gzseek();
+#endif
 #endif
 
     test_deflate(compr, comprLen);
