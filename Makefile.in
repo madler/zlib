@@ -341,12 +341,14 @@ install: install-libs
 
 uninstall:
 	cd $(DESTDIR)$(includedir) && rm -f zlib.h zconf.h
-	cd $(DESTDIR)$(libdir) && rm -f libz.a; \
-	if test -n "$(SHAREDLIBV)" -a -f $(SHAREDLIBV); then \
+	rm -f "$(DESTDIR)$(libdir)/libz.a"
+	if test -n "$(SHAREDLIBV)" && \
+	   test -f "$(DESTDIR)$(sharedlibdir)/$(SHAREDLIBV)"; then \
+	  cd "$(DESTDIR)$(sharedlibdir)" && \
 	  rm -f $(SHAREDLIBV) $(SHAREDLIB) $(SHAREDLIBM); \
 	fi
 	cd $(DESTDIR)$(man3dir) && rm -f zlib.3
-	cd $(DESTDIR)$(pkgconfigdir) && rm -f zlib.pc
+	rm -f "$(DESTDIR)$(pkgconfigdir)/zlib.pc"
 
 docs: zlib.3.pdf
 
