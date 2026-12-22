@@ -60,6 +60,43 @@ static free_func zfree = myfree;
 static alloc_func zalloc = (alloc_func)0;
 static free_func zfree = (free_func)0;
 
+#ifndef NO_GZCOMPRESS
+/* ===========================================================================
+ * Test a short read with a missing trailer or a bad CRC.
+ */
+static void test_gzeof(const char *fname, int truncated) {
+    static const Byte gzip[] = {
+        31, 139, 8, 0, 0, 0, 0, 0, 0, 255,
+        99, 0, 0,                       /* one zero byte */
+        0, 0, 0, 0, 1, 0, 0, 0          /* incorrect CRC, correct length */
+    };
+    size_t len = truncated ? sizeof(gzip) - 8 : sizeof(gzip);
+    FILE *out = fopen(fname, "wb");
+    gzFile file;
+    Byte buf[2];
+    int err;
+
+    if (out == NULL || fwrite(gzip, 1, len, out) != len || fclose(out)) {
+        fprintf(stderr, "error writing gzip test file\n");
+        exit(1);
+    }
+    file = gzopen(fname, "rb");
+    if (file == NULL || gzread(file, buf, 2) != 1 || buf[0] != 0) {
+        fprintf(stderr, "expected one byte from gzread\n");
+        exit(1);
+    }
+    gzerror(file, &err);
+    if (err != (truncated ? Z_BUF_ERROR : Z_DATA_ERROR) ||
+        gzeof(file) != truncated ||
+        gzread(file, buf, 1) != (truncated ? 0 : -1) ||
+        gzclose(file) != (truncated ? Z_BUF_ERROR : Z_OK)) {
+        fprintf(stderr, "wrong gzread status with %s\n",
+                truncated ? "missing trailer" : "bad CRC");
+        exit(1);
+    }
+}
+#endif
+
 /* ===========================================================================
  * Test compress() and uncompress()
  */
@@ -95,6 +132,9 @@ static void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
     int len = (int)strlen(hello)+1;
     gzFile file;
     z_off_t pos;
+
+    test_gzeof(fname, 1);
+    test_gzeof(fname, 0);
 
     file = gzopen(fname, "wb");
     if (file == NULL) {
