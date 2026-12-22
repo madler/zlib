@@ -164,6 +164,90 @@ static void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
 #endif
 }
 
+/* ===========================================================================
+ * Test that "G" (gzip only) still rejects a non-gzip file after gzrewind(),
+ * and does not look for a new member at end of file
+ */
+static void test_gzio_gzip_only(const char *fname, Byte *uncompr,
+                                uLong uncomprLen) {
+#ifdef NO_GZCOMPRESS
+    (void)fname;
+    (void)uncompr;
+    (void)uncomprLen;
+    fprintf(stderr, "NO_GZCOMPRESS -- gz* functions cannot compress\n");
+#else
+    int err;
+    gzFile file;
+
+    file = gzopen(fname, "wbT");        /* write without a gzip header */
+    if (file == NULL) {
+        fprintf(stderr, "gzopen error\n");
+        exit(1);
+    }
+    if (gzputs(file, hello) != (int)strlen(hello)) {
+        fprintf(stderr, "gzputs err: %s\n", gzerror(file, &err));
+        exit(1);
+    }
+    gzclose(file);
+
+    file = gzopen(fname, "rbG");        /* transparent reading disabled */
+    if (file == NULL) {
+        fprintf(stderr, "gzopen error\n");
+        exit(1);
+    }
+    if (gzdirect(file) != 0) {
+        fprintf(stderr, "gzdirect error with \"G\"\n");
+        exit(1);
+    }
+    if (gzrewind(file) != 0) {
+        fprintf(stderr, "gzrewind err: %s\n", gzerror(file, &err));
+        exit(1);
+    }
+    if (gzread(file, uncompr, (unsigned)uncomprLen) != -1) {
+        fprintf(stderr, "gzread with \"G\" read a non-gzip file "
+                        "after gzrewind\n");
+        exit(1);
+    }
+    printf("gzread() with \"G\" after gzrewind(): %s\n",
+           gzerror(file, &err));
+    gzclose(file);
+
+    file = gzopen(fname, "wb");         /* a gzip member ... */
+    if (file == NULL) {
+        fprintf(stderr, "gzopen error\n");
+        exit(1);
+    }
+    gzputs(file, hello);
+    gzclose(file);
+    file = gzopen(fname, "abT");        /* ... followed by trailing garbage */
+    if (file == NULL) {
+        fprintf(stderr, "gzopen error\n");
+        exit(1);
+    }
+    gzputs(file, "trailing garbage");
+    gzclose(file);
+
+    file = gzopen(fname, "rbG");
+    if (file == NULL) {
+        fprintf(stderr, "gzopen error\n");
+        exit(1);
+    }
+    if (gzread(file, uncompr, (unsigned)uncomprLen) != (int)strlen(hello)) {
+        fprintf(stderr, "gzread err: %s\n", gzerror(file, &err));
+        exit(1);
+    }
+    gzdirect(file);
+    if (gzread(file, uncompr, (unsigned)uncomprLen) != 0) {
+        fprintf(stderr, "gzread err: %s\n", gzerror(file, &err));
+        exit(1);
+    }
+    if (gzclose(file) != Z_OK) {
+        fprintf(stderr, "gzclose with \"G\" failed after trailing garbage\n");
+        exit(1);
+    }
+#endif
+}
+
 #endif /* Z_SOLO */
 
 /* ===========================================================================
@@ -842,6 +926,9 @@ int main(int argc, char *argv[]) {
 
     test_gzio((argc > 1 ? argv[1] : TESTFILE),
               uncompr, uncomprLen);
+
+    test_gzio_gzip_only((argc > 1 ? argv[1] : TESTFILE),
+                        uncompr, uncomprLen);
 #endif
 
     test_deflate(compr, comprLen);

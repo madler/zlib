@@ -125,8 +125,9 @@ local int gz_look(gz_statep state) {
        if we're looking for a gzip member after the first one, which is not at
        the start, then proceed directly to look for a gzip member next */
     if (state->direct == -1 || state->junk == 0) {
-        /* wait for input before committing to another gzip member */
-        if (state->junk == 0 && strm->avail_in == 0) {
+        /* wait for input before committing to another gzip member, unless
+           this is the start of the file */
+        if (state->junk != -1 && strm->avail_in == 0) {
             if (gz_avail(state) == -1)
                 return -1;
             if (strm->avail_in == 0)
@@ -135,7 +136,8 @@ local int gz_look(gz_statep state) {
         inflateReset(strm);
         state->how = GZIP;
         state->junk = state->junk != -1;
-        state->direct = 0;
+        if (state->direct != -1)        /* keep "G" (gzip only) across gzrewind() */
+            state->direct = 0;
         return 0;
     }
 
