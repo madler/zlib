@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.15...3.31)
+
+project(
+    zlib_find_package_optional_components_test
+    LANGUAGES C
+    VERSION @zlib_VERSION@)
+
+option(ZLIB_BUILD_SHARED "" @ZLIB_BUILD_SHARED@)
+option(ZLIB_BUILD_STATIC "" @ZLIB_BUILD_STATIC@)
+
+find_package(ZLIB @zlib_VERSION@ CONFIG REQUIRED OPTIONAL_COMPONENTS shared static)
+
+foreach(component shared static)
+    string(TOUPPER "${component}" library)
+    if(NOT DEFINED ZLIB_${component}_FOUND
+       OR (ZLIB_BUILD_${library} AND NOT ZLIB_${component}_FOUND)
+       OR (NOT ZLIB_BUILD_${library} AND ZLIB_${component}_FOUND))
+        message(FATAL_ERROR "Incorrect status for optional component ${component}")
+    endif()
+endforeach()
+
+find_package(ZLIB @zlib_VERSION@ CONFIG REQUIRED OPTIONAL_COMPONENTS wrong)
+if(NOT DEFINED ZLIB_wrong_FOUND OR ZLIB_wrong_FOUND)
+    message(FATAL_ERROR "Expected ZLIB_wrong_FOUND to be false")
+endif()

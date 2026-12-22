@@ -147,6 +147,10 @@ configure_file(
     ${CMAKE_CURRENT_BINARY_DIR}/zlib_find_package_no_components_test/CMakeLists.txt @ONLY)
 
 configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/find_package_optional_components_test.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/zlib_find_package_optional_components_test/CMakeLists.txt @ONLY)
+
+configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/find_package_wrong_components_test.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/zlib_find_package_wrong_components_test/CMakeLists.txt @ONLY)
 
@@ -240,6 +244,29 @@ if(NOT ZLIB_BUILD_SHARED OR NOT ZLIB_BUILD_STATIC)
 endif(NOT ZLIB_BUILD_SHARED OR NOT ZLIB_BUILD_STATIC)
 
 #
+# find_package_optional_components_test
+#
+add_test(
+    NAME zlib_find_package_optional_components_configure
+    COMMAND
+        ${CMAKE_COMMAND}
+        ${PLATFORM}
+        -B${CMAKE_CURRENT_BINARY_DIR}/zlib_find_package_optional_components_test_build
+        -DCMAKE_BUILD_TYPE=$<CONFIG>
+        -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+        -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}
+        "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}"
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+        -DCMAKE_INSTALL_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test_install
+        $<$<VERSION_GREATER_EQUAL:${CMAKE_VERSION},3.24>:--fresh>
+        -G "${CMAKE_GENERATOR}"
+        -S${CMAKE_CURRENT_BINARY_DIR}/zlib_find_package_optional_components_test)
+
+set_tests_properties(zlib_find_package_optional_components_configure
+    PROPERTIES
+        FIXTURES_REQUIRED zlib_install)
+
+#
 # find_package_wrong_component_test
 #
 add_test(
@@ -260,8 +287,7 @@ add_test(
 
 set_tests_properties(zlib_find_package_wrong_components_configure
     PROPERTIES
-        FIXTURES_REQUIRED zlib_install
-        WILL_FAIL TRUE)
+        FIXTURES_REQUIRED zlib_install)
 
 #
 # add_subdirectory_test
