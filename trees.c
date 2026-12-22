@@ -376,8 +376,11 @@ local void tr_static_init(void) {
 
 /* ===========================================================================
  * Generate the file trees.h describing the static trees.
+ * Run in a fresh build directory to preserve an existing trees.h. Use the
+ * generated header only if the generator exits successfully.
  */
 #ifdef GEN_TREES_H
+#  include <stdlib.h>
 #  ifndef ZLIB_DEBUG
 #    include <stdio.h>
 #  endif
@@ -388,9 +391,12 @@ local void tr_static_init(void) {
 
 void gen_trees_header(void) {
     FILE *header = fopen("trees.h", "w");
-    int i;
+    int i, err;
 
-    Assert (header != NULL, "Can't open trees.h");
+    if (header == NULL) {
+        fprintf(stderr, "Can't open trees.h\n");
+        exit(EXIT_FAILURE);
+    }
     fprintf(header,
             "/* header created automatically with -DGEN_TREES_H */\n\n");
 
@@ -431,7 +437,11 @@ void gen_trees_header(void) {
                 SEPARATOR(i, D_CODES-1, 10));
     }
 
-    fclose(header);
+    err = ferror(header);
+    if (fclose(header) != 0 || err) {
+        fprintf(stderr, "Can't write trees.h\n");
+        exit(EXIT_FAILURE);
+    }
 }
 #endif /* GEN_TREES_H */
 
