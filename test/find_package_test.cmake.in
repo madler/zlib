@@ -24,3 +24,24 @@ if(ZLIB_BUILD_STATIC)
     target_link_libraries(test_example_static ZLIB::ZLIBSTATIC)
     add_test(NAME zlib_test_example_static COMMAND test_example_static)
 endif(ZLIB_BUILD_STATIC)
+
+find_package(ZLIB @zlib_VERSION@ CONFIG REQUIRED OPTIONAL_COMPONENTS shared static)
+foreach(component shared static)
+    string(TOUPPER "${component}" library)
+    if(NOT DEFINED ZLIB_${component}_FOUND
+       OR (ZLIB_BUILD_${library} AND NOT ZLIB_${component}_FOUND)
+       OR (NOT ZLIB_BUILD_${library} AND ZLIB_${component}_FOUND))
+        message(FATAL_ERROR "Incorrect status for optional component ${component}")
+    endif()
+endforeach()
+
+find_package(ZLIB @zlib_VERSION@ CONFIG REQUIRED OPTIONAL_COMPONENTS bogus)
+if(NOT DEFINED ZLIB_bogus_FOUND OR ZLIB_bogus_FOUND)
+    message(FATAL_ERROR "Unexpected status for optional component bogus")
+endif()
+
+find_package(ZLIB @zlib_VERSION@ CONFIG QUIET COMPONENTS bogus)
+if(ZLIB_FOUND OR NOT ZLIB_NOT_FOUND_MESSAGE STREQUAL
+                 "Unsupported component: bogus")
+    message(FATAL_ERROR "Unexpected diagnostic: ${ZLIB_NOT_FOUND_MESSAGE}")
+endif()
