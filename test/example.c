@@ -202,6 +202,43 @@ static void test_deflate(Byte *compr, uLong comprLen) {
 }
 
 /* ===========================================================================
+ * Test deflateUsed() after byte-aligned stored blocks
+ */
+static void test_deflate_used(int level, int flush) {
+    z_stream c_stream;
+    Byte out[128];
+    int err, bits;
+
+    c_stream.zalloc = zalloc;
+    c_stream.zfree = zfree;
+    c_stream.opaque = (voidpf)0;
+    err = deflateInit2(&c_stream, level, Z_DEFLATED, -15, 8,
+                       Z_DEFAULT_STRATEGY);
+    CHECK_ERR(err, "deflateInit2");
+
+    c_stream.next_in = (z_const unsigned char *)hello;
+    c_stream.avail_in = (uInt)strlen(hello);
+    c_stream.next_out = out;
+    c_stream.avail_out = sizeof(out);
+    err = deflate(&c_stream, flush);
+    CHECK_ERR(err, "deflate");
+    err = deflateUsed(&c_stream, &bits);
+    CHECK_ERR(err, "deflateUsed");
+    if (bits != 8) {
+        fprintf(stderr, "deflateUsed() after flush %d at level %d: %d\n",
+                flush, level, bits);
+        exit(1);
+    }
+    err = deflate(&c_stream, Z_FINISH);
+    if (err != Z_STREAM_END) {
+        fprintf(stderr, "deflate finish error: %d\n", err);
+        exit(1);
+    }
+    err = deflateEnd(&c_stream);
+    CHECK_ERR(err, "deflateEnd");
+}
+
+/* ===========================================================================
  * Test inflate() with small buffers
  */
 static void test_inflate(Byte *compr, uLong comprLen, Byte *uncompr,
@@ -844,6 +881,9 @@ int main(int argc, char *argv[]) {
               uncompr, uncomprLen);
 #endif
 
+    test_deflate_used(Z_DEFAULT_COMPRESSION, Z_SYNC_FLUSH);
+    test_deflate_used(Z_DEFAULT_COMPRESSION, Z_FULL_FLUSH);
+    test_deflate_used(0, Z_BLOCK);
     test_deflate(compr, comprLen);
     test_inflate(compr, comprLen, uncompr, uncomprLen);
 
