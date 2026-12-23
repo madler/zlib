@@ -1960,6 +1960,60 @@ extern uLong ZEXPORT unzGetOffset(unzFile file) {
     return (uLong)offset64;
 }
 
+/* Compute the index of the central directory entry at pos by walking
+   the central directory from its start. Returns UNZ_OK and sets *pindex
+   on success, or an error code if pos is not on an entry boundary. */
+local int unz64local_GetFileIndex(unzFile file, ZPOS64_T pos, ZPOS64_T *pindex) {
+    unz64_s* s = (unz64_s*)file;
+    ZPOS64_T cursor = s->offset_central_dir;
+    ZPOS64_T index = 0;
+    int err = UNZ_OK;
+
+    if (ZSEEK64(s->z_filefunc, s->filestream, cursor+s->byte_before_the_zipfile,
+              ZLIB_FILEFUNC_SEEK_SET)!=0)
+        return UNZ_ERRNO;
+
+    while (cursor < pos) {
+        uLong uMagic, uL;
+        uLong size_filename, size_extra, size_comment;
+        int i;
+
+        if (unz64local_getLong(&s->z_filefunc, s->filestream, &uMagic) != UNZ_OK)
+            return UNZ_ERRNO;
+        if (uMagic != 0x02014b50)
+            return UNZ_BADZIPFILE;
+        /* Skip version, flags, method, time/date, CRC and sizes. */
+        for (i = 0; i < 6; i++) {
+            if (unz64local_getShort(&s->z_filefunc, s->filestream, &uL) != UNZ_OK)
+                return UNZ_ERRNO;
+        }
+        for (i = 0; i < 3; i++) {
+            if (unz64local_getLong(&s->z_filefunc, s->filestream, &uL) != UNZ_OK)
+                return UNZ_ERRNO;
+        }
+        if (unz64local_getShort(&s->z_filefunc, s->filestream, &size_filename) != UNZ_OK)
+            return UNZ_ERRNO;
+        if (unz64local_getShort(&s->z_filefunc, s->filestream, &size_extra) != UNZ_OK)
+            return UNZ_ERRNO;
+        if (unz64local_getShort(&s->z_filefunc, s->filestream, &size_comment) != UNZ_OK)
+            return UNZ_ERRNO;
+
+        /* Skip over the remaining fixed fields (disk number, attributes,
+           local header offset) and the variable-length filename, extra
+           and comment. */
+        if (ZSEEK64(s->z_filefunc, s->filestream,
+                  (ZPOS64_T)(SIZECENTRALDIRITEM - 34 + size_filename + size_extra + size_comment),
+                  ZLIB_FILEFUNC_SEEK_CUR)!=0)
+            return UNZ_ERRNO;
+        cursor += SIZECENTRALDIRITEM + size_filename + size_extra + size_comment;
+        index++;
+    }
+    if (cursor != pos)
+        return UNZ_BADZIPFILE;
+    *pindex = index;
+    return err;
+}
+
 extern int ZEXPORT unzSetOffset64(unzFile file, ZPOS64_T pos) {
     unz64_s* s;
     int err;
@@ -1969,11 +2023,19 @@ extern int ZEXPORT unzSetOffset64(unzFile file, ZPOS64_T pos) {
     s=(unz64_s*)file;
 
     s->pos_in_central_dir = pos;
-    s->num_file = s->gi.number_entry;      /* hack */
     err = unz64local_GetCurrentFileInfoInternal(file,&s->cur_file_info,
                                               &s->cur_file_info_internal,
                                               NULL,0,NULL,0,NULL,0);
     s->current_file_ok = (err == UNZ_OK);
+    if (err == UNZ_OK) {
+        /* Restore the entry index so that unzGetOffset64() and
+           unzGoToNextFile() work as expected after seeking. */
+        ZPOS64_T index;
+        if (unz64local_GetFileIndex(file, pos, &index) == UNZ_OK)
+            s->num_file = index;
+        else
+            s->num_file = s->gi.number_entry; /* sentinel: index unknown */
+    }
     return err;
 }
 
