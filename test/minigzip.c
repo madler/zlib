@@ -52,6 +52,10 @@
 #  define SET_BINARY_MODE(file) setmode(fileno(file), O_BINARY)
 #else
 #  define SET_BINARY_MODE(file)
+#  ifndef Z_HAVE_UNISTD_H
+   extern int dup(int);
+   extern int close(int);
+#  endif
 #endif
 
 #ifdef VMS
@@ -395,9 +399,9 @@ static void gz_compress(FILE *in, gzFile out) {
 }
 
 /* ===========================================================================
- * Uncompress input to output then close both files.
+ * Uncompress input, closing the output only after the last file.
  */
-static void gz_uncompress(gzFile in, FILE *out) {
+static void gz_uncompress(gzFile in, FILE *out, int last) {
     local char buf[BUFLEN];
     int len;
     int err;
@@ -411,7 +415,9 @@ static void gz_uncompress(gzFile in, FILE *out) {
             error("failed fwrite");
         }
     }
-    if (fclose(out)) error("failed fclose");
+    if (last) {
+        if (fclose(out)) error("failed fclose");
+    } else if (fflush(out)) error("failed fflush");
 
     if (gzclose(in) != Z_OK) error("failed gzclose");
 }
@@ -489,7 +495,7 @@ static void file_uncompress(char *file) {
         exit(1);
     }
 
-    gz_uncompress(in, out);
+    gz_uncompress(in, out, 1);
 
     unlink(infile);
 }
@@ -551,7 +557,7 @@ int main(int argc, char *argv[]) {
         if (uncompr) {
             file = gzdopen(fileno(stdin), "rb");
             if (file == NULL) error("can't gzdopen stdin");
-            gz_uncompress(file, stdout);
+            gz_uncompress(file, stdout, 1);
         } else {
             file = gzdopen(fileno(stdout), outmode);
             if (file == NULL) error("can't gzdopen stdout");
@@ -568,7 +574,7 @@ int main(int argc, char *argv[]) {
                     if (file == NULL)
                         fprintf(stderr, "%s: can't gzopen %s\n", prog, *argv);
                     else
-                        gz_uncompress(file, stdout);
+                        gz_uncompress(file, stdout, argc == 1);
                 } else {
                     file_uncompress(*argv);
                 }
@@ -579,8 +585,22 @@ int main(int argc, char *argv[]) {
                     if (in == NULL) {
                         perror(*argv);
                     } else {
-                        file = gzdopen(fileno(stdout), outmode);
-                        if (file == NULL) error("can't gzdopen stdout");
+                        /* gzclose() closes its descriptor. Keep stdout open
+                           while there are more files to process. */
+                        int fd = fileno(stdout);
+                        if (argc > 1) {
+                            fd = dup(fd);
+                            if (fd == -1) {
+                                fclose(in);
+                                error("can't dup stdout");
+                            }
+                        }
+                        file = gzdopen(fd, outmode);
+                        if (file == NULL) {
+                            if (argc > 1) close(fd);
+                            fclose(in);
+                            error("can't gzdopen stdout");
+                        }
 
                         gz_compress(in, file);
                     }
