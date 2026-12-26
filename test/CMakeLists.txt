@@ -13,6 +13,22 @@ function(ZLIB_findTestEnv testName)
     set_tests_properties(${testName} PROPERTIES ENVIRONMENT "${testEnv}")
 endfunction()
 
+function(zlib_test_minigzip target)
+    foreach(mode compress decompress)
+        set(name zlib_${target}_${mode})
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+        add_test(
+            NAME ${name}
+            COMMAND ${CMAKE_COMMAND} -DMINIGZIP=$<TARGET_FILE:${target}>
+                    "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}" -DMODE=${mode}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/minigzip.cmake
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+        if(target STREQUAL "minigzip" AND (MSVC OR MSYS OR MINGW OR CYGWIN))
+            zlib_findtestenv(${name})
+        endif()
+    endforeach()
+endfunction()
+
 if(ZLIB_BUILD_SHARED)
     add_executable(zlib_example example.c)
     target_link_libraries(zlib_example ZLIB::ZLIB)
@@ -23,6 +39,7 @@ if(ZLIB_BUILD_SHARED)
     target_compile_definitions(
         minigzip PRIVATE $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>)
     target_link_libraries(minigzip ZLIB::ZLIB)
+    zlib_test_minigzip(minigzip)
 
     if(MSVC
        OR MSYS
@@ -68,6 +85,7 @@ if(ZLIB_BUILD_STATIC)
 
     add_executable(minigzipstatic minigzip.c)
     target_link_libraries(minigzipstatic ZLIB::ZLIBSTATIC)
+    zlib_test_minigzip(minigzipstatic)
 
     if(${CMAKE_C_COMPILER_ID} STREQUAL "GNU" OR
        ${CMAKE_C_COMPILER_ID} STREQUAL "Clang")
