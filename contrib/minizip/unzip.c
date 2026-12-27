@@ -1087,7 +1087,10 @@ extern int ZEXPORT unzGoToNextFile(unzFile file) {
     if (!s->current_file_ok)
         return UNZ_END_OF_LIST_OF_FILE;
     if (s->gi.number_entry != 0xffff)    /* 2^16 files overflow hack */
-      if (s->num_file+1==s->gi.number_entry)
+      if (s->pos_in_central_dir + SIZECENTRALDIRITEM +
+          s->cur_file_info.size_filename + s->cur_file_info.size_file_extra +
+          s->cur_file_info.size_file_comment >=
+          s->offset_central_dir + s->size_central_dir)
         return UNZ_END_OF_LIST_OF_FILE;
 
     s->pos_in_central_dir += SIZECENTRALDIRITEM + s->cur_file_info.size_filename +
@@ -1945,9 +1948,8 @@ extern ZPOS64_T ZEXPORT unzGetOffset64(unzFile file) {
     s=(unz64_s*)file;
     if (!s->current_file_ok)
       return 0;
-    if (s->gi.number_entry != 0 && s->gi.number_entry != 0xffff)
-      if (s->num_file==s->gi.number_entry)
-         return 0;
+    if (s->pos_in_central_dir >= s->offset_central_dir + s->size_central_dir)
+      return 0;
     return s->pos_in_central_dir;
 }
 
