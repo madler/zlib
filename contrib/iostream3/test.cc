@@ -6,6 +6,9 @@
  */
 
 #include "zfstream.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <iostream>      // for cout
 
 int main() {
@@ -44,6 +47,30 @@ int main() {
     std::cout << buf << "\t(" << inf.rdbuf()->in_avail() << " chars left in buffer)\n";
   }
   inf.close();
+
+  // Attaching to a file descriptor must finish the gzip stream when the
+  // stream is destroyed, without closing the caller's descriptor.
+  const char *path = "test3.txt.gz";
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd == -1) {
+    std::cerr << "could not open " << path << std::endl;
+    return 1;
+  }
+  {
+    gzofstream gzout(fd, std::ios::out);
+    gzout << "attached stream\n";
+  }
+  struct stat st;
+  if (stat(path, &st) != 0 || st.st_size == 0) {
+    std::cerr << "attached gzofstream left an empty file" << std::endl;
+    return 1;
+  }
+  if (fcntl(fd, F_GETFD) == -1) {
+    std::cerr << "attached gzofstream closed the caller's descriptor" << std::endl;
+    return 1;
+  }
+  close(fd);
+  unlink(path);
 
   return 0;
 
