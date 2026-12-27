@@ -747,6 +747,8 @@ static void test_adler32(void) {
     }
     check_value("adler32 of Z_NULL", adler32(0x1234, Z_NULL, 10), 1, 0x1234,
                 0, 10);
+    check_value("adler32_z of Z_NULL, len 1", adler32_z(0, Z_NULL, 1), 1, 0,
+                0, 1);
 
     free(len);
     free(buf);
