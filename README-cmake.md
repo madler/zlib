@@ -17,7 +17,7 @@ Every option is list below (excluding the cmake-standard options), they can be s
 
     ZLIB_BUILD_STATIC=ON -- Enable building zlib static library
 
-    ZLIB_BUILD_MINIZIP=ON -- Enable building libminizip contrib library
+    ZLIB_BUILD_MINIZIP=OFF -- Enable building libminizip contrib library
 
 If this option is turned on, additional options are available from minizip (see below)
 
