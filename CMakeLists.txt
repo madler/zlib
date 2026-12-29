@@ -150,11 +150,6 @@ check_type_size(off64_t OFF64_T)
 unset(CMAKE_REQUIRED_DEFINITIONS) # clear variable
 
 #
-# Check for fseeko
-#
-check_symbol_exists(fseeko stdio.h HAVE_FSEEKO)
-
-#
 # Check for stdarg.h
 #
 check_include_file(stdarg.h HAVE_STDARG_H)
@@ -269,7 +264,6 @@ if(ZLIB_BUILD_SHARED)
     target_compile_definitions(
         zlib
         PRIVATE ZLIB_BUILD
-                $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
                 $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_DEPRECATE>
@@ -326,7 +320,6 @@ if(ZLIB_BUILD_STATIC)
     target_compile_definitions(
         zlibstatic
         PRIVATE ZLIB_BUILD
-                $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
                 $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_DEPRECATE>
