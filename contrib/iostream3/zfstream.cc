@@ -10,6 +10,11 @@
 #include "zfstream.h"
 #include <cstring>          // for strcpy, strcat, strlen (mode strings)
 #include <cstdio>           // for BUFSIZ
+#ifdef _WIN32
+#  include <io.h>            // for _dup, _close
+#else
+#  include <unistd.h>       // for dup, close
+#endif
 
 // Internal buffer sizes (default and "unbuffered" versions)
 #define BIGBUFSIZE BUFSIZ
@@ -91,14 +96,32 @@ gzfilebuf::attach(int fd,
   if (!this->open_mode(mode, char_mode))
     return NULL;
 
-  // Attempt to attach to file
-  if ((file = gzdopen(fd, char_mode)) == NULL)
+  // Duplicate the descriptor so the gzFile can be closed in the
+  // destructor without closing the caller's descriptor. Otherwise the
+  // destructor only syncs and the gzip stream is never finished.
+#ifdef _WIN32
+  int fd_dup = _dup(fd);
+#else
+  int fd_dup = dup(fd);
+#endif
+  if (fd_dup == -1)
     return NULL;
+
+  // Attempt to attach to file
+  if ((file = gzdopen(fd_dup, char_mode)) == NULL)
+  {
+#ifdef _WIN32
+    _close(fd_dup);
+#else
+    ::close(fd_dup);
+#endif
+    return NULL;
+  }
 
   // On success, allocate internal buffer and set flags
   this->enable_buffer();
   io_mode = mode;
-  own_fd = false;
+  own_fd = true;
   return this;
 }
 
