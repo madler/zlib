@@ -16,7 +16,8 @@ files in the root directory.
 To compile all files and run the test program, follow the instructions given at
 the top of Makefile.in.  In short "./configure; make test", and if that goes
 well, "make install" should work for most flavors of Unix.  For Windows, use
-one of the special makefiles in win32/ or contrib/vstudio/ .  For VMS, use
+one of the special makefiles in win32/ or generate Visual Studio projects
+with CMake as described in contrib/vstudio/readme.txt.  For VMS, use
 make_vms.com.
 
 Questions about zlib should be sent to <zlib@gzip.org>, or to Gilles Vollant
