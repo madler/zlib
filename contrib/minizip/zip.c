@@ -960,8 +960,9 @@ local int LoadCentralDirectoryRecord(zip64_internal* pziinit) {
       err=ZIP_ERRNO;
   }
 
-  if ((central_pos<offset_central_dir+size_central_dir) &&
-    (err==ZIP_OK))
+  if ((err==ZIP_OK) &&
+      (offset_central_dir > central_pos ||
+       size_central_dir > central_pos - offset_central_dir))
     err=ZIP_BADZIPFILE;
 
   if (err!=ZIP_OK)
