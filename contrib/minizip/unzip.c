@@ -598,8 +598,9 @@ local unzFile unzOpenInternal(const void *path,
             err=UNZ_ERRNO;
     }
 
-    if ((central_pos<us.offset_central_dir+us.size_central_dir) &&
-        (err==UNZ_OK))
+    if ((err==UNZ_OK) &&
+        (us.offset_central_dir > central_pos ||
+         us.size_central_dir > central_pos - us.offset_central_dir))
         err=UNZ_BADZIPFILE;
 
     if (err!=UNZ_OK)
@@ -960,6 +961,10 @@ local int unz64local_GetCurrentFileInfoInternal(unzFile file,
             acc += 4 + dataSize;
         }
     }
+
+    /* A sentinel field requires its Zip64 value to be present. */
+    if ((err==UNZ_OK) && zip64_consumed != zip64_required)
+        return UNZ_BADZIPFILE;
 
     if ((err==UNZ_OK) && (szComment!=NULL))
     {
