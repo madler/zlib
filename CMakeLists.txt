@@ -27,45 +27,18 @@ include(CMakePackageConfigHelpers)
 include(CheckTypeSize)
 include(CMakeDependentOption)
 
-set(ZLIB_FORTIFY_FLAGS "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE}")
-if(NOT ZLIB_FORTIFY_FLAGS STREQUAL ZLIB_LAST_FORTIFY_FLAGS)
-    unset(ZLIB_FORTIFY_ACTIVE CACHE)
-    unset(ZLIB_FORTIFY_DEFINED CACHE)
-    set(ZLIB_LAST_FORTIFY_FLAGS "${ZLIB_FORTIFY_FLAGS}" CACHE INTERNAL "")
-endif()
-
-set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")
-check_symbol_exists(_FORTIFY_SOURCE "string.h" ZLIB_FORTIFY_DEFINED)
-if(ZLIB_FORTIFY_DEFINED OR ZLIB_FORTIFY_FLAGS MATCHES "_FORTIFY_SOURCE")
-    set(ZLIB_CAN_FORTIFY OFF)
-else()
-    check_c_compiler_flag("-D_FORTIFY_SOURCE=2" ZLIB_CAN_FORTIFY)
-    set(CMAKE_REQUIRED_DEFINITIONS -D_FORTIFY_SOURCE=2)
-endif()
+check_c_compiler_flag("-D_FORTIFY_SOURCE=2" ZLIB_CAN_FORTIFY)
 mark_as_advanced(ZLIB_CAN_FORTIFY)
-
-# Accepting -D does not guarantee that libc enables fortification.
-check_c_source_compiles("
-    #include <string.h>
-    #if __USE_FORTIFY_LEVEL < 2
-    #error Fortification is inactive
-    #endif
-    int main(void) { return 0; }" ZLIB_FORTIFY_ACTIVE)
-unset(CMAKE_REQUIRED_FLAGS)
-unset(CMAKE_REQUIRED_DEFINITIONS)
-if(NOT ZLIB_FORTIFY_ACTIVE)
-    if(ZLIB_ENABLE_FORTIFY)
-        message(FATAL_ERROR "Cannot enable _FORTIFY_SOURCE=2 with these Release flags")
-    endif()
-    set(ZLIB_CAN_FORTIFY OFF)
-endif()
 
 option(ZLIB_BUILD_TESTING "Enable Zlib Examples as tests" ON)
 option(ZLIB_BUILD_SHARED "Enable building zlib shared library" ON)
 option(ZLIB_BUILD_STATIC "Enable building zlib static library" ON)
 option(ZLIB_INSTALL "Enable installation of zlib" ON)
-cmake_dependent_option(ZLIB_ENABLE_FORTIFY "Enable default fortification on glibc"
+cmake_dependent_option(ZLIB_ENABLE_FORTIFY "Define _FORTIFY_SOURCE=2 in Release builds"
                        ON ZLIB_CAN_FORTIFY OFF)
+if(ZLIB_ENABLE_FORTIFY AND NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE}" MATCHES "_FORTIFY_SOURCE")
+    set(ZLIB_USE_FORTIFY ON)
+endif()
 set(ZLIB_PREFIX "" CACHE STRING
     "prefix for all types and library functions, see zconf.h.in")
 mark_as_advanced(ZLIB_PREFIX)
@@ -307,7 +280,7 @@ if(ZLIB_BUILD_SHARED)
     target_compile_definitions(
         zlib
         PRIVATE ZLIB_BUILD
-                $<$<AND:$<BOOL:${ZLIB_ENABLE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>
+                $<$<AND:$<BOOL:${ZLIB_USE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
@@ -365,7 +338,7 @@ if(ZLIB_BUILD_STATIC)
     target_compile_definitions(
         zlibstatic
         PRIVATE ZLIB_BUILD
-                $<$<AND:$<BOOL:${ZLIB_ENABLE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>
+                $<$<AND:$<BOOL:${ZLIB_USE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
