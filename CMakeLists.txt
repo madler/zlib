@@ -23,7 +23,6 @@ option(ZLIB_BUILD_TESTING "Enable Zlib Examples as tests" ON)
 option(ZLIB_BUILD_SHARED "Enable building zlib shared library" ON)
 option(ZLIB_BUILD_STATIC "Enable building zlib static library" ON)
 option(ZLIB_INSTALL "Enable installation of zlib" ON)
-option(ZLIB_ENABLE_FORTIFY "Enable default source fortification on glibc" ON)
 set(ZLIB_PREFIX "" CACHE STRING
     "prefix for all types and library functions, see zconf.h.in")
 mark_as_advanced(ZLIB_PREFIX)
@@ -35,11 +34,13 @@ if(NOT DEFINED CMAKE_BUILD_TYPE AND NOT IS_MULTI)
     set(CMAKE_BUILD_TYPE Release)
 endif(NOT DEFINED CMAKE_BUILD_TYPE AND NOT IS_MULTI)
 
+include(CheckCCompilerFlag)
 include(CheckCSourceCompiles)
 include(CheckSymbolExists)
 include(CheckIncludeFile)
 include(CMakePackageConfigHelpers)
 include(CheckTypeSize)
+include(CMakeDependentOption)
 include(CPack)
 include(GNUInstallDirs)
 
@@ -198,6 +199,35 @@ check_c_source_compiles(
     HAVE___ATTR__RETAIN)
 unset(CMAKE_REQUIRED_FLAGS)
 
+# Probe Release flags, including defaults supplied by the compiler itself.
+function(zlib_check_fortify)
+    set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
+    check_c_source_compiles(
+        "
+        #include <features.h>
+        #if !defined(__GLIBC__) || !defined(__OPTIMIZE__) || defined(_FORTIFY_SOURCE)
+        #error No default fortification needed
+        #endif
+        int main(void) { return 0; }
+        "
+        ZLIB_NEEDS_FORTIFY)
+endfunction()
+
+# Recheck when users change their flags in an existing build directory.
+unset(ZLIB_NEEDS_FORTIFY CACHE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$"
+   AND NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE}" MATCHES "_FORTIFY_SOURCE")
+    zlib_check_fortify()
+    if(ZLIB_NEEDS_FORTIFY)
+        check_c_compiler_flag("-D_FORTIFY_SOURCE=2" ZLIB_HAVE_FORTIFY)
+    endif()
+endif()
+cmake_dependent_option(ZLIB_ENABLE_FORTIFY "Enable default fortification on glibc"
+                       ON "ZLIB_NEEDS_FORTIFY;ZLIB_HAVE_FORTIFY" OFF)
+set(ZLIB_FORTIFY
+    $<$<AND:$<BOOL:${ZLIB_ENABLE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>)
+
 set(ZLIB_PC ${zlib_BINARY_DIR}/zlib.pc)
 if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
     set(pc_includedir "${CMAKE_INSTALL_INCLUDEDIR}")
@@ -270,6 +300,7 @@ if(ZLIB_BUILD_SHARED)
     target_compile_definitions(
         zlib
         PRIVATE ZLIB_BUILD
+                ${ZLIB_FORTIFY}
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
@@ -327,6 +358,7 @@ if(ZLIB_BUILD_STATIC)
     target_compile_definitions(
         zlibstatic
         PRIVATE ZLIB_BUILD
+                ${ZLIB_FORTIFY}
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
@@ -361,29 +393,6 @@ if(ZLIB_BUILD_STATIC)
     endif(NOT DEFINED CMAKE_POSITION_INDEPENDENT_CODE)
 
 endif(ZLIB_BUILD_STATIC)
-
-if(ZLIB_ENABLE_FORTIFY
-   AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
-    check_c_source_compiles(
-        "
-        #include <features.h>
-        #ifndef __GLIBC__
-        #error glibc is required
-        #endif
-        int main(void) { return 0; }
-        "
-        ZLIB_HAVE_GLIBC)
-    if(ZLIB_HAVE_GLIBC)
-        foreach(zlib_target IN ITEMS zlib zlibstatic)
-            if(TARGET ${zlib_target})
-                target_compile_options(
-                    ${zlib_target} PRIVATE
-                    "SHELL:-include \"${zlib_SOURCE_DIR}/zfortify.h\"")
-            endif()
-        endforeach()
-    endif()
-endif()
 
 if(ZLIB_INSTALL)
     if(ZLIB_BUILD_SHARED)
