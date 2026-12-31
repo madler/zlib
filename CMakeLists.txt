@@ -19,10 +19,53 @@ set(CPACK_RESOURCE_FILE_README ${zlib_SOURCE_DIR}/README)
 # configuration
 # ============================================================================
 
+include(CheckCCompilerFlag)
+include(CheckCSourceCompiles)
+include(CheckSymbolExists)
+include(CheckIncludeFile)
+include(CMakePackageConfigHelpers)
+include(CheckTypeSize)
+include(CMakeDependentOption)
+
+set(ZLIB_FORTIFY_FLAGS "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE}")
+if(NOT ZLIB_FORTIFY_FLAGS STREQUAL ZLIB_LAST_FORTIFY_FLAGS)
+    unset(ZLIB_FORTIFY_ACTIVE CACHE)
+    unset(ZLIB_FORTIFY_DEFINED CACHE)
+    set(ZLIB_LAST_FORTIFY_FLAGS "${ZLIB_FORTIFY_FLAGS}" CACHE INTERNAL "")
+endif()
+
+set(CMAKE_REQUIRED_FLAGS "${CMAKE_C_FLAGS_RELEASE}")
+check_symbol_exists(_FORTIFY_SOURCE "string.h" ZLIB_FORTIFY_DEFINED)
+if(ZLIB_FORTIFY_DEFINED OR ZLIB_FORTIFY_FLAGS MATCHES "_FORTIFY_SOURCE")
+    set(ZLIB_CAN_FORTIFY OFF)
+else()
+    check_c_compiler_flag("-D_FORTIFY_SOURCE=2" ZLIB_CAN_FORTIFY)
+    set(CMAKE_REQUIRED_DEFINITIONS -D_FORTIFY_SOURCE=2)
+endif()
+mark_as_advanced(ZLIB_CAN_FORTIFY)
+
+# Accepting -D does not guarantee that libc enables fortification.
+check_c_source_compiles("
+    #include <string.h>
+    #if __USE_FORTIFY_LEVEL < 2
+    #error Fortification is inactive
+    #endif
+    int main(void) { return 0; }" ZLIB_FORTIFY_ACTIVE)
+unset(CMAKE_REQUIRED_FLAGS)
+unset(CMAKE_REQUIRED_DEFINITIONS)
+if(NOT ZLIB_FORTIFY_ACTIVE)
+    if(ZLIB_ENABLE_FORTIFY)
+        message(FATAL_ERROR "Cannot enable _FORTIFY_SOURCE=2 with these Release flags")
+    endif()
+    set(ZLIB_CAN_FORTIFY OFF)
+endif()
+
 option(ZLIB_BUILD_TESTING "Enable Zlib Examples as tests" ON)
 option(ZLIB_BUILD_SHARED "Enable building zlib shared library" ON)
 option(ZLIB_BUILD_STATIC "Enable building zlib static library" ON)
 option(ZLIB_INSTALL "Enable installation of zlib" ON)
+cmake_dependent_option(ZLIB_ENABLE_FORTIFY "Enable default fortification on glibc"
+                       ON ZLIB_CAN_FORTIFY OFF)
 set(ZLIB_PREFIX "" CACHE STRING
     "prefix for all types and library functions, see zconf.h.in")
 mark_as_advanced(ZLIB_PREFIX)
@@ -34,13 +77,6 @@ if(NOT DEFINED CMAKE_BUILD_TYPE AND NOT IS_MULTI)
     set(CMAKE_BUILD_TYPE Release)
 endif(NOT DEFINED CMAKE_BUILD_TYPE AND NOT IS_MULTI)
 
-include(CheckCCompilerFlag)
-include(CheckCSourceCompiles)
-include(CheckSymbolExists)
-include(CheckIncludeFile)
-include(CMakePackageConfigHelpers)
-include(CheckTypeSize)
-include(CMakeDependentOption)
 include(CPack)
 include(GNUInstallDirs)
 
@@ -199,35 +235,6 @@ check_c_source_compiles(
     HAVE___ATTR__RETAIN)
 unset(CMAKE_REQUIRED_FLAGS)
 
-# Probe Release flags, including defaults supplied by the compiler itself.
-function(zlib_check_fortify)
-    set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
-    check_c_source_compiles(
-        "
-        #include <features.h>
-        #if !defined(__GLIBC__) || !defined(__OPTIMIZE__) || defined(_FORTIFY_SOURCE)
-        #error No default fortification needed
-        #endif
-        int main(void) { return 0; }
-        "
-        ZLIB_NEEDS_FORTIFY)
-endfunction()
-
-# Recheck when users change their flags in an existing build directory.
-unset(ZLIB_NEEDS_FORTIFY CACHE)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$"
-   AND NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE}" MATCHES "_FORTIFY_SOURCE")
-    zlib_check_fortify()
-    if(ZLIB_NEEDS_FORTIFY)
-        check_c_compiler_flag("-D_FORTIFY_SOURCE=2" ZLIB_HAVE_FORTIFY)
-    endif()
-endif()
-cmake_dependent_option(ZLIB_ENABLE_FORTIFY "Enable default fortification on glibc"
-                       ON "ZLIB_NEEDS_FORTIFY;ZLIB_HAVE_FORTIFY" OFF)
-set(ZLIB_FORTIFY
-    $<$<AND:$<BOOL:${ZLIB_ENABLE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>)
-
 set(ZLIB_PC ${zlib_BINARY_DIR}/zlib.pc)
 if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
     set(pc_includedir "${CMAKE_INSTALL_INCLUDEDIR}")
@@ -300,7 +307,7 @@ if(ZLIB_BUILD_SHARED)
     target_compile_definitions(
         zlib
         PRIVATE ZLIB_BUILD
-                ${ZLIB_FORTIFY}
+                $<$<AND:$<BOOL:${ZLIB_ENABLE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
@@ -358,7 +365,7 @@ if(ZLIB_BUILD_STATIC)
     target_compile_definitions(
         zlibstatic
         PRIVATE ZLIB_BUILD
-                ${ZLIB_FORTIFY}
+                $<$<AND:$<BOOL:${ZLIB_ENABLE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
