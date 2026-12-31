@@ -93,6 +93,7 @@ static void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
 #else
     int err;
     int len = (int)strlen(hello)+1;
+    char format[] = ", %*.*s!";
     gzFile file;
     z_off_t pos;
 
@@ -101,12 +102,17 @@ static void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
         fprintf(stderr, "gzopen error\n");
         exit(1);
     }
+    /* Leave exactly enough space for the gzprintf output and its terminator. */
+    if (gzbuffer(file, 9) != 0) {
+        fprintf(stderr, "gzbuffer error\n");
+        exit(1);
+    }
     gzputc(file, 'h');
     if (gzputs(file, "ello") != 4) {
         fprintf(stderr, "gzputs err: %s\n", gzerror(file, &err));
         exit(1);
     }
-    if (gzprintf(file, ", %s!", "hello") != 8) {
+    if (gzprintf(file, format, 5, 5, "hello!") != 8) {
         fprintf(stderr, "gzprintf err: %s\n", gzerror(file, &err));
         exit(1);
     }

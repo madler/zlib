@@ -19,10 +19,26 @@ set(CPACK_RESOURCE_FILE_README ${zlib_SOURCE_DIR}/README)
 # configuration
 # ============================================================================
 
+include(CheckCCompilerFlag)
+include(CheckCSourceCompiles)
+include(CheckSymbolExists)
+include(CheckIncludeFile)
+include(CMakePackageConfigHelpers)
+include(CheckTypeSize)
+include(CMakeDependentOption)
+
+check_c_compiler_flag("-D_FORTIFY_SOURCE=2" ZLIB_CAN_FORTIFY)
+mark_as_advanced(ZLIB_CAN_FORTIFY)
+
 option(ZLIB_BUILD_TESTING "Enable Zlib Examples as tests" ON)
 option(ZLIB_BUILD_SHARED "Enable building zlib shared library" ON)
 option(ZLIB_BUILD_STATIC "Enable building zlib static library" ON)
 option(ZLIB_INSTALL "Enable installation of zlib" ON)
+cmake_dependent_option(ZLIB_ENABLE_FORTIFY "Define _FORTIFY_SOURCE=2 in Release builds"
+                       ON ZLIB_CAN_FORTIFY OFF)
+if(ZLIB_ENABLE_FORTIFY AND NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE}" MATCHES "_FORTIFY_SOURCE")
+    set(ZLIB_USE_FORTIFY ON)
+endif()
 set(ZLIB_PREFIX "" CACHE STRING
     "prefix for all types and library functions, see zconf.h.in")
 mark_as_advanced(ZLIB_PREFIX)
@@ -34,11 +50,6 @@ if(NOT DEFINED CMAKE_BUILD_TYPE AND NOT IS_MULTI)
     set(CMAKE_BUILD_TYPE Release)
 endif(NOT DEFINED CMAKE_BUILD_TYPE AND NOT IS_MULTI)
 
-include(CheckCSourceCompiles)
-include(CheckSymbolExists)
-include(CheckIncludeFile)
-include(CMakePackageConfigHelpers)
-include(CheckTypeSize)
 include(CPack)
 include(GNUInstallDirs)
 
@@ -269,6 +280,7 @@ if(ZLIB_BUILD_SHARED)
     target_compile_definitions(
         zlib
         PRIVATE ZLIB_BUILD
+                $<$<AND:$<BOOL:${ZLIB_USE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
@@ -326,6 +338,7 @@ if(ZLIB_BUILD_STATIC)
     target_compile_definitions(
         zlibstatic
         PRIVATE ZLIB_BUILD
+                $<$<AND:$<BOOL:${ZLIB_USE_FORTIFY}>,$<CONFIG:Release>>:_FORTIFY_SOURCE=2>
                 $<$<NOT:$<BOOL:${HAVE_FSEEKO}>>:NO_FSEEKO>
                 $<$<BOOL:${HAVE___ATTR__VIS_HIDDEN}>:HAVE_HIDDEN>
                 $<$<BOOL:${HAVE___ATTR__RETAIN}>:HAVE_RETAIN>
