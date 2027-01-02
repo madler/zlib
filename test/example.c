@@ -754,6 +754,66 @@ static void test_adler32(void) {
 }
 
 /* ===========================================================================
+ * Test that invalid arguments are rejected instead of being dereferenced or
+ * wrapping to huge unsigned values: deflateTune() with a negative parameter,
+ * and inflateBack() with a missing input or output function. The stream must
+ * be left usable in each case.
+ */
+static unsigned test_back_in(void *how, z_const unsigned char **buf) {
+    (void)how;
+    (void)buf;
+    return 0;
+}
+
+static int test_back_out(void *how, unsigned char *buf, unsigned len) {
+    (void)how;
+    (void)buf;
+    (void)len;
+    return 0;
+}
+
+static void test_invalid_args(void) {
+    z_stream strm;
+    static unsigned char window[32768];
+    int err;
+
+    strm.zalloc = zalloc;
+    strm.zfree = zfree;
+    strm.opaque = (voidpf)0;
+    err = deflateInit(&strm, Z_DEFAULT_COMPRESSION);
+    CHECK_ERR(err, "deflateInit");
+    if (deflateTune(&strm, -1, 32, 258, 4096) != Z_STREAM_ERROR ||
+        deflateTune(&strm, 32, -1, 258, 4096) != Z_STREAM_ERROR ||
+        deflateTune(&strm, 32, 32, -1, 4096) != Z_STREAM_ERROR ||
+        deflateTune(&strm, 32, 32, 258, -1) != Z_STREAM_ERROR) {
+        fprintf(stderr, "deflateTune accepted a negative parameter\n");
+        exit(1);
+    }
+    err = deflateTune(&strm, 32, 32, 258, 4096);
+    CHECK_ERR(err, "deflateTune");
+    err = deflateEnd(&strm);
+    CHECK_ERR(err, "deflateEnd");
+
+    strm.zalloc = zalloc;
+    strm.zfree = zfree;
+    strm.opaque = (voidpf)0;
+    err = inflateBackInit(&strm, 15, window);
+    CHECK_ERR(err, "inflateBackInit");
+    strm.next_in = Z_NULL;
+    strm.avail_in = 0;
+    if (inflateBack(&strm, (in_func)0, Z_NULL, test_back_out, Z_NULL) !=
+            Z_STREAM_ERROR ||
+        inflateBack(&strm, test_back_in, Z_NULL, (out_func)0, Z_NULL) !=
+            Z_STREAM_ERROR) {
+        fprintf(stderr, "inflateBack accepted a missing function\n");
+        exit(1);
+    }
+    err = inflateBackEnd(&strm);
+    CHECK_ERR(err, "inflateBackEnd");
+    printf("invalid argument check ok\n");
+}
+
+/* ===========================================================================
  * Usage:  example [output.gz  [input.gz]]
  */
 
@@ -823,6 +883,7 @@ int main(int argc, char *argv[]) {
     show_flags(flags);
     test_adler32();
     test_crc32();
+    test_invalid_args();
 
     compr    = (Byte*)calloc((uInt)comprLen, 1);
     uncompr  = (Byte*)calloc((uInt)uncomprLen, 1);
