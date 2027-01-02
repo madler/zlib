@@ -764,7 +764,8 @@ ZEXTERN int ZEXPORT deflateTune(z_streamp strm,
    max_lazy, good_length, nice_length, and max_chain parameters.
 
      deflateTune() can be called after deflateInit() or deflateInit2(), and
-   returns Z_OK on success, or Z_STREAM_ERROR for an invalid deflate stream.
+   returns Z_OK on success, or Z_STREAM_ERROR for an invalid deflate stream
+   or a negative parameter.
  */
 
 ZEXTERN uLong ZEXPORT deflateBound(z_streamp strm, uLong sourceLen);

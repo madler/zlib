@@ -205,8 +205,10 @@ int ZEXPORT inflateBack(z_streamp strm, in_func in, void FAR *in_desc,
     static const unsigned short order[19] = /* permutation of code lengths */
         {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
 
-    /* Check that the strm exists and that the state was initialized */
-    if (strm == Z_NULL || strm->state == Z_NULL)
+    /* Check that the strm exists and that the state was initialized, and
+       that the input and output functions were provided */
+    if (strm == Z_NULL || strm->state == Z_NULL ||
+        in == (in_func)0 || out == (out_func)0)
         return Z_STREAM_ERROR;
     state = (struct inflate_state FAR *)strm->state;
 

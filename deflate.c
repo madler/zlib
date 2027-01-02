@@ -840,6 +840,8 @@ int ZEXPORT deflateTune(z_streamp strm, int good_length, int max_lazy,
     deflate_state *s;
 
     if (deflateStateCheck(strm)) return Z_STREAM_ERROR;
+    if (good_length < 0 || max_lazy < 0 || nice_length < 0 || max_chain < 0)
+        return Z_STREAM_ERROR;  /* would wrap to a huge unsigned value */
     s = strm->state;
     s->good_match = (uInt)good_length;
     s->max_lazy_match = (uInt)max_lazy;
