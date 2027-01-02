@@ -2915,6 +2915,7 @@ uLong ZEXPORT crc32_combine_gen(z_off_t len2) {
 
 /* ========================================================================= */
 uLong ZEXPORT crc32_combine_op(uLong crc1, uLong crc2, uLong op) {
+    op &= 0xffffffff;
     if (op == 0)
         return 0;
     return multmodp(op, crc1 & 0xffffffff) ^ (crc2 & 0xffffffff);

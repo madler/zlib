@@ -541,7 +541,7 @@ static void test_crc32(void) {
     unsigned long reg, c;
     int b;
     unsigned m, d;
-    uLong a, op;
+    uLong a, op, hi;
 
     buf = (unsigned char *)malloc(CRC_MAX + 16);
     len = (z_size_t *)malloc(1024 * sizeof(z_size_t));
@@ -619,6 +619,18 @@ static void test_crc32(void) {
         a = crc32_combine_op(crc32_z(0, buf, CRC_MAX - n),
                              crc32_z(0, buf + CRC_MAX - n, n), op);
         check_value("crc32_combine_op", a, c, 0, CRC_MAX - n, n);
+    }
+    check_value("crc32_combine_op zero",
+                crc32_combine_op(0x1234, 0x5678, 0), 0, 0x1234, 0x5678, 0);
+    hi = (uLong)1 << 16;
+    hi <<= 16;
+    if (hi != 0) {
+        check_value("crc32_combine_op hi0",
+                    crc32_combine_op(0, 5, hi), 0, 0, 5, 0);
+        op = crc32_combine_gen(1);
+        a = crc32_combine_op(crc32_z(0, buf, CRC_MAX - 1),
+                             crc32_z(0, buf + CRC_MAX - 1, 1), op | hi);
+        check_value("crc32_combine_op hi", a, c, 0, CRC_MAX - 1, 1);
     }
     check_value("crc32 of Z_NULL", crc32(0x1234, Z_NULL, 10), 0, 0x1234, 0,
                 10);
